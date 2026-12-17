@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""product-sourcing 数据抓取 CLI（纯 Python 标准库，零第三方依赖）。"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+from html.parser import HTMLParser
+from pathlib import Path
+
+VERSION = "1.0.0"
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+CACHE_DIR = Path(os.environ.get("PS_CACHE_DIR",
+                                Path.home() / ".product-sourcing" / "cache"))
+CACHE_TTL = 86400
+MIN_INTERVAL = 1.0
+_last_hit = {}
+
+
+def throttle(domain, interval=None):
+    interval = MIN_INTERVAL if interval is None else interval
+    now = time.time()
+    last = _last_hit.get(domain, 0)
+    wait = last + interval - now
+    if wait > 0:
+        time.sleep(wait)
+    _last_hit[domain] = time.time()
+
+
+def _cache_path(url):
+    h = hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
+    return CACHE_DIR / f"{h}.txt"
+
+
+def cache_load(url):
+    p = _cache_path(url)
+    if not p.exists():
+        return None
+    if time.time() - p.stat().st_mtime > CACHE_TTL:
+        return None
+    return p.read_text(encoding="utf-8", errors="replace")
+
+
+def cache_store(url, text):
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    _cache_path(url).write_text(text, encoding="utf-8")
+
+
+def http_get(url, timeout=20, retries=2):
+    domain = urllib.parse.urlparse(url).netloc
+    cached = cache_load(url)
+    if cached is not None:
+        return cached
+    last_err = None
+    for attempt in range(retries + 1):
+        throttle(domain)
+        try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": UA,
+                "Accept-Language": "zh-CN,zh;q=0.9",
+            })
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                ctype = resp.headers.get("Content-Type", "")
+                m = re.search(r"charset=([\w-]+)", ctype)
+                enc = m.group(1) if m else "utf-8"
+                try:
+                    text = raw.decode(enc, errors="replace")
+                except LookupError:
+                    text = raw.decode("utf-8", errors="replace")
+            cache_store(url, text)
+            return text
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            time.sleep(1.0 + attempt)
+    raise RuntimeError(f"GET 失败: {url}: {last_err}")
+
+
+class _TextExtractor(HTMLParser):
+    SKIP = {"script", "style", "noscript"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self._skip_depth += 1
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self._skip_depth > 0:
+            self._skip_depth -= 1
+
+    def handle_data(self, data):
+        if self._skip_depth == 0:
+            s = data.strip()
+            if s:
+                self.parts.append(s)
+
+
+def strip_html(html):
+    p = _TextExtractor()
+    p.feed(html)
+    return " ".join(p.parts)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="fetch.py",
+                                 description="product-sourcing 数据抓取 CLI")
+    ap.add_argument("--version", action="version", version=VERSION)
+    ap.parse_args(argv)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
