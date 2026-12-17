@@ -133,12 +133,40 @@ def parse_bing(html):
     return items
 
 
+SUNING_A_RE = re.compile(
+    r'title-selling-point">\s*<a[\s\S]{0,900}?href="(//product\.suning\.com/[^"]+)"'
+    r'[^>]*>([\s\S]{0,200}?)</a>', re.I)
+
+
+def parse_suning(html):
+    items = []
+    for m in SUNING_A_RE.finditer(html):
+        href = m.group(1)
+        title = strip_html(m.group(2).split("<em")[0])
+        ids = re.search(r"prdid':'(\d+)'", m.group(0))
+        shop = re.search(r"shopid':'(\d+)'", m.group(0))
+        items.append({
+            "source": "suning",
+            "type": "product",
+            "title": title,
+            "url": "https:" + href if href.startswith("//") else href,
+            "shop_id": shop.group(1) if shop else "",
+            "product_id": ids.group(1) if ids else "",
+            "price": "",
+            "price_note": "价格需浏览器获取",
+        })
+    return items
+
+
 def cmd_search(args):
     query = args.query
     if args.source == "bing":
         url = ("https://cn.bing.com/search?q=" + urllib.parse.quote(query)
                + f"&count={args.count}")
         items = parse_bing(http_get(url))
+    elif args.source == "suning":
+        url = "https://search.suning.com/" + urllib.parse.quote(query) + "/"
+        items = parse_suning(http_get(url))
     else:
         raise SystemExit(f"源 {args.source} 尚未通过验证，请改用 browser 模式或等待适配")
     print(json.dumps(items[: args.count], ensure_ascii=False, indent=2))
