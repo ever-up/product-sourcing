@@ -173,6 +173,24 @@ def cmd_search(args):
     return 0
 
 
+TITLE_RE = re.compile(r"<title[^>]*>([\s\S]*?)</title>", re.I)
+
+
+def extract_detail(html, url):
+    tm = TITLE_RE.search(html)
+    title = strip_html(tm.group(1)) if tm else ""
+    text = strip_html(html)
+    return {"url": url, "title": title, "text_len": len(text),
+            "text": text[:8000]}
+
+
+def cmd_detail(args):
+    html = http_get(args.url)
+    print(json.dumps(extract_detail(html, args.url), ensure_ascii=False,
+                     indent=2))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="fetch.py",
                                  description="product-sourcing 数据抓取 CLI")
@@ -183,6 +201,11 @@ def main(argv=None):
     ps.add_argument("--query", required=True)
     ps.add_argument("--count", type=int, default=10)
     ps.set_defaults(func=cmd_search)
+
+    pd = sub.add_parser("detail", help="详情抽取")
+    pd.add_argument("--url", required=True)
+    pd.set_defaults(func=cmd_detail)
+
     args = ap.parse_args(argv)
     return args.func(args)
 
