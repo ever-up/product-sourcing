@@ -243,6 +243,58 @@ def cmd_match(args):
     return 0
 
 
+def render_report(m, extra=None):
+    extra = extra or {}
+    L = [f"# {m['product']} — 产品寻源报告", "",
+         "> 本报告仅汇总公开可检索信息；「未检索到」表示无公开证据，需人工向厂商确认。",
+         ""]
+    L += ["## 1. 检索摘要", "", extra.get("summary", "（未填写）"), ""]
+    L += ["## 2. 中标记录证据", ""]
+    for c in m["candidates"]:
+        if c.get("price"):
+            L.append(f"- {c['name']}：{c['price']}"
+                     f"（来源：{c.get('price_source') or '未标注'}）")
+    L += ["", "## 3. 候选产品对比", "",
+          "| 候选 | 厂家 | 链接 | 满足 | 部分 | 存疑 | 未检索到 |",
+          "|---|---|---|---|---|---|---|"]
+    for c in m["candidates"]:
+        L.append(f"| {c['name']} | {c['vendor']} | {c['url']} "
+                 f"| {c['counts']['满足']} | {c['counts']['部分满足']} "
+                 f"| {c['counts']['存疑']} | {c['counts']['未检索到']} |")
+    L += ["", "## 4. 首选/备选建议", "",
+          extra.get("recommendation", "（由 agent 依据矩阵填写）"), ""]
+    L += ["## 5. 参数逐条偏离表", "", render_matrix_md(m), ""]
+    L += ["## 6. 价格与预算建议", ""]
+    prices = [f"- {c['name']}：{c['price']}"
+              f"（{c.get('price_source') or '未标注'}）"
+              for c in m["candidates"] if c.get("price")]
+    L += prices or ["- 未检索到有效价格证据（禁止引用无来源价格）"]
+    L += ["", "## 7. 厂家联系方式", ""]
+    for c in m["candidates"]:
+        L.append(f"### {c['vendor'] or c['name']}")
+        L.append(f"- 产品页：{c['url'] or '未检索到'}")
+        if c["contacts"]:
+            for ct in c["contacts"]:
+                L.append(f"- {ct.get('kind', '联系方式')}：{ct.get('value', '')}"
+                         f"（来源：{ct.get('source', '未标注')}）")
+        else:
+            L.append("- 联系方式：未检索到")
+        L.append("")
+    L += ["## 8. 数据缺口与下一步", ""]
+    L += [f"- {g}" for g in extra.get("gaps", [])] or ["- （未填写）"]
+    L.append("")
+    return "\n".join(L)
+
+
+def cmd_report(args):
+    m = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    extra = {}
+    if args.extra:
+        extra = json.loads(Path(args.extra).read_text(encoding="utf-8"))
+    print(render_report(m, extra))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="fetch.py",
                                  description="product-sourcing 数据抓取 CLI")
@@ -263,6 +315,11 @@ def main(argv=None):
     pm.add_argument("--candidates", required=True)
     pm.add_argument("--json", action="store_true")
     pm.set_defaults(func=cmd_match)
+
+    pr = sub.add_parser("report", help="渲染报告")
+    pr.add_argument("--input", required=True)
+    pr.add_argument("--extra")
+    pr.set_defaults(func=cmd_report)
 
     args = ap.parse_args(argv)
     return args.func(args)
