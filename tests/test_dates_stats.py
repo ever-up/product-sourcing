@@ -62,6 +62,18 @@ class TestStats(unittest.TestCase):
         self.assertEqual(s["brands"], {})
         self.assertEqual(s["price"]["count"], 0)
 
+    def test_login_walled_url_excluded_without_flag(self):
+        data = {"candidates": [{
+            "bid_records": [
+                {"brand": "Y", "unit_price": "1万",
+                 "url": "https://www.zhiliaobiaoxun.com/content/1/b2/"},
+                {"brand": "Z", "unit_price": "2万",
+                 "url": "https://zfcg.czt.zj.gov.cn/site/detail?articleId=x"},
+            ]}]}
+        s = fetch.compute_stats(data)
+        self.assertEqual(s["bid_records"], 1)
+        self.assertIn("Z", s["brands"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -755,7 +755,13 @@ def compute_stats(data):
     total = 0
     for c in candidates:
         for r in c.get("bid_records") or []:
-            if not r.get("public", True):
+            public = r.get("public")
+            if public is None:
+                url = (r.get("url") or "").strip()
+                host = urllib.parse.urlparse(url).netloc.lower() if url else ""
+                public = not any(host.endswith(h)
+                                 for h in LOGIN_WALLED_HOSTS)
+            if not public:
                 continue
             total += 1
             for key, bucket in (("brand", brands),
