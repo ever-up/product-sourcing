@@ -3,14 +3,27 @@
     "name": "QYT-X1",
     "vendor": "青岛乾元通数码科技有限公司",
     "url": "http://www.cnqyt.cn/product-20070913592429827.aspx",
-    "price": "55000元/台（同江项目中标单价，2026-07-24）",
-    "price_source": "知了标讯中标记录/同江应急管理局项目",
+    "price": "55000元/台（同江应急指挥部项目中标单价，2026-07-24）",
+    "price_source": "同江应急管理局中标公告（公开页面）：https://www.zhiliaobiaoxun.com/content/511287029/b2/",
     "contacts": [
       {"kind": "电话", "value": "0532-68982517", "source": "http://www.cnqyt.cn/aboutus/contact.aspx"}
     ],
+    "bid_records": [
+      {
+        "title": "同江市应急管理局同江市应急指挥部提档升级建设项目中标（成交）结果公告",
+        "pub_date": "2026-07-24",
+        "purchaser": "同江市应急管理局",
+        "winner": "联通（黑龙江）产业互联网有限公司",
+        "brand": "乾元通",
+        "model": "QYT-X1",
+        "amount": "",
+        "unit_price": "55000元/台",
+        "url": "https://www.zhiliaobiaoxun.com/content/511287029/b2/"
+      }
+    ],
     "params": {
-      "P1": {"status": "满足", "evidence": "官网首页标明防护等级≥IP66", "source": "http://www.cnqyt.cn/"},
-      "P2": {"status": "部分满足", "evidence": "官网标≥4h，未达6h", "source": "http://www.cnqyt.cn/"}
+      "P1": {"status": "满足", "evidence": "官网首页标明「防护等级≥IP66」", "source": "http://www.cnqyt.cn/"},
+      "P2": {"status": "部分满足", "evidence": "官网标明单电池可连续工作≥4h，未达6h，需大电池配置确认", "source": "http://www.cnqyt.cn/"}
     }
   }
 ]

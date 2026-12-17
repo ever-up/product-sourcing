@@ -22,9 +22,16 @@ class TestReport(unittest.TestCase):
                     "价格", "厂家联系方式", "数据缺口"]:
             self.assertIn(sec, md)
 
-    def test_evidence_required_for_price(self):
+    def test_bid_record_table(self):
         md = fetch.render_report(self.m, {})
-        self.assertIn("中标单价", md)
+        self.assertIn("| 公告标题 | 日期 | 采购单位 |", md)
+        self.assertIn("同江市应急管理局", md)
+        self.assertIn("QYT-X1", md)
+
+    def test_price_has_source(self):
+        md = fetch.render_report(self.m, {})
+        self.assertIn("55000元/台", md)
+        self.assertIn("中标公告", md)
         self.assertNotIn("¥", md)
 
 

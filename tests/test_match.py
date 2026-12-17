@@ -33,6 +33,28 @@ class TestMatch(unittest.TestCase):
         with self.assertRaises(ValueError):
             fetch.match_matrix(self.spec, self.cands)
 
+    def test_met_status_requires_evidence(self):
+        self.cands[0]["params"]["P1"]["evidence"] = ""
+        with self.assertRaises(ValueError):
+            fetch.match_matrix(self.spec, self.cands)
+
+    def test_met_status_requires_http_source(self):
+        self.cands[0]["params"]["P1"]["source"] = "厂商口述"
+        with self.assertRaises(ValueError):
+            fetch.match_matrix(self.spec, self.cands)
+
+    def test_bid_records_passthrough(self):
+        m = fetch.match_matrix(self.spec, self.cands)
+        recs = m["candidates"][0]["bid_records"]
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["brand"], "乾元通")
+        self.assertEqual(recs[0]["pub_date"], "2026-07-24")
+
+    def test_invalid_bid_record_url_rejected(self):
+        self.cands[0]["bid_records"][0]["url"] = "见公告"
+        with self.assertRaises(ValueError):
+            fetch.match_matrix(self.spec, self.cands)
+
 
 if __name__ == "__main__":
     unittest.main()
