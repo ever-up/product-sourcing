@@ -191,6 +191,58 @@ def cmd_detail(args):
     return 0
 
 
+VALID_STATUS = ["满足", "部分满足", "存疑", "未检索到"]
+
+
+def match_matrix(spec, candidates):
+    params = spec.get("params", [])
+    out = {"product": spec.get("product", ""), "valid_status": VALID_STATUS,
+           "params": params, "candidates": []}
+    for c in candidates:
+        counts = {s: 0 for s in VALID_STATUS}
+        rows = []
+        for p in params:
+            cell = (c.get("params") or {}).get(p["id"], {})
+            status = cell.get("status", "未检索到")
+            if status not in VALID_STATUS:
+                raise ValueError(
+                    f"非法状态 {status!r}（候选 {c.get('name')} / {p['id']}）")
+            counts[status] += 1
+            rows.append({"pid": p["id"], "text": p["text"], "status": status,
+                         "evidence": cell.get("evidence", ""),
+                         "source": cell.get("source", "")})
+        out["candidates"].append({
+            "name": c.get("name", ""), "vendor": c.get("vendor", ""),
+            "url": c.get("url", ""), "price": c.get("price", ""),
+            "price_source": c.get("price_source", ""),
+            "contacts": c.get("contacts", []),
+            "counts": counts, "rows": rows})
+    return out
+
+
+def render_matrix_md(m):
+    lines = [f"## 参数匹配矩阵 — {m['product']}", ""]
+    for c in m["candidates"]:
+        lines.append(f"### {c['name']}（{c['vendor']}）")
+        lines.append("| 参数 | 状态 | 证据 | 来源 |")
+        lines.append("|---|---|---|---|")
+        for r in c["rows"]:
+            lines.append(
+                f"| {r['pid']} {r['text']} | {r['status']} | "
+                f"{r['evidence'] or '-'} | {r['source'] or '-'} |")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def cmd_match(args):
+    spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+    cands = json.loads(Path(args.candidates).read_text(encoding="utf-8"))
+    m = match_matrix(spec, cands)
+    print(json.dumps(m, ensure_ascii=False, indent=2) if args.json
+          else render_matrix_md(m))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="fetch.py",
                                  description="product-sourcing 数据抓取 CLI")
@@ -205,6 +257,12 @@ def main(argv=None):
     pd = sub.add_parser("detail", help="详情抽取")
     pd.add_argument("--url", required=True)
     pd.set_defaults(func=cmd_detail)
+
+    pm = sub.add_parser("match", help="参数匹配矩阵")
+    pm.add_argument("--spec", required=True)
+    pm.add_argument("--candidates", required=True)
+    pm.add_argument("--json", action="store_true")
+    pm.set_defaults(func=cmd_match)
 
     args = ap.parse_args(argv)
     return args.func(args)

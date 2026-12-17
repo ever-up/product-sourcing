@@ -1,0 +1,16 @@
+[
+  {
+    "name": "QYT-X1",
+    "vendor": "青岛乾元通数码科技有限公司",
+    "url": "http://www.cnqyt.cn/product-20070913592429827.aspx",
+    "price": "55000元/台（同江项目中标单价，2026-07-24）",
+    "price_source": "知了标讯中标记录/同江应急管理局项目",
+    "contacts": [
+      {"kind": "电话", "value": "0532-68982517", "source": "http://www.cnqyt.cn/aboutus/contact.aspx"}
+    ],
+    "params": {
+      "P1": {"status": "满足", "evidence": "官网首页标明防护等级≥IP66", "source": "http://www.cnqyt.cn/"},
+      "P2": {"status": "部分满足", "evidence": "官网标≥4h，未达6h", "source": "http://www.cnqyt.cn/"}
+    }
+  }
+]
