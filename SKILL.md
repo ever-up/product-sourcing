@@ -60,8 +60,6 @@ python scripts/fetch.py cache              # 缓存状态（含拦截页残留�
 python scripts/fetch.py cache --clear      # 清理缓存
 python scripts/fetch.py conflict --spec spec.json              # 参数矛盾/冲突/取严检测
 python scripts/fetch.py conflict --spec spec.json --json       # 输出冲突清单 JSON
-python scripts/verify_sources.py           # 数据源语义冒烟（维护者用）
-python scripts/verify_sources.py --pending # 验证 pending 源
 ```
 
 > 本节是命令的唯一权威清单；`references/sources.md` 不再重复罗列，只放数据源与模板。

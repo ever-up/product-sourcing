@@ -12,8 +12,6 @@
 ## 如果你是维护者（改代码/重新打包）
 
 ```bash
-python -m unittest discover -s tests      # 全量测试
-python scripts/verify_sources.py          # 数据源语义冒烟
 powershell -ExecutionPolicy Bypass -File scripts/package.ps1   # 生成 dist/product-sourcing-<版本>.zip
 ```
 

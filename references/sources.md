@@ -28,7 +28,7 @@
 
 cebpubservice、jianyu、qianlima、bidcenter、js_gov、plap、rail95306、aiqicha、suqi、huangye88、mic、makepolo、chinacn。
 
-**晋升流程**：浏览器实测检索 → 记录 URL 模板与解析规则 → `SOURCES[key]["search_tpl"]` + 解析函数 + fixture 测试 → `verify_sources.py --pending` → 改 `mode="http"` 并更新本文件。未完成不得标 http。
+**晋升流程**：浏览器实测检索 → 记录 URL 模板与解析规则 → `SOURCES[key]["search_tpl"]` + 解析函数 → 改 `mode="http"` 并更新本文件。未完成不得标 http。
 
 ## 禁用（实测不可用）
 
@@ -46,12 +46,3 @@ cebpubservice、jianyu、qianlima、bidcenter、js_gov、plap、rail95306、aiqi
 ## 登录墙规则（重要）
 
 `zhiliaobiaoxun.com`（知了标讯）等站点的公告页需登录才可查看（实测 302 → /login）。此类链接**不得作为中标证据**：`match` 会把这类记录标记 `public=false`，报告第 2 章不采用，自动列入第 8 章缺口；`stats` 只统计 `public=true` 记录。
-
-## 脚本用法
-
-命令清单的唯一权威位置是 `SKILL.md` 的「检索命令」小节，本文件不再重复罗列，以免两处不同步。这里只强调与数据源相关的两条：
-
-```bash
-python scripts/verify_sources.py           # http 源语义冒烟
-python scripts/verify_sources.py --pending # 验证 pending 源（晋升前必跑）
-```

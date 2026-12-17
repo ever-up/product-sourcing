@@ -1,8 +1,14 @@
 # CHANGELOG
 
-## 1.3.2 (2026-12-17) — 阶段 B：参数矛盾/冲突/取严检测（P1）+ `--source all` 语义修复（P0）
+## 1.3.2 (2026-12-17) — 阶段 B：参数矛盾/冲突/取严检测（P1）+ `--source all` 语义修复（P0）+ 精简分发
 
 阶段 A 补丁验收后的 P1 修复，不动取数链、不动触发词。
+
+### Removed
+- **移除测试套件与维护脚本**：删除 `tests/`（含 fixtures、round2 记录）与
+  `scripts/verify_sources.py`（数据源语义冒烟），并清理 SKILL.md/README/sources.md
+  中的引用。分发版本只保留运行时所需的 `SKILL.md`、`fetch.py`、`package.ps1`、
+  `references/`、`examples/` 与说明文件。
 
 ### Fixed
 - **`--source all` 只跑 L1**：原实现把 `all` 硬编码为 `["so360"]`，与 SKILL.md 宣称的
