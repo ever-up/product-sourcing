@@ -110,12 +110,53 @@ def strip_html(html):
     return " ".join(p.parts)
 
 
+BING_RE = re.compile(
+    r'<h2[^>]*><a[^>]*href="(http[^"]+)"[^>]*>([\s\S]{0,300}?)</a></h2>',
+    re.I)
+
+
+def parse_bing(html):
+    items = []
+    for m in BING_RE.finditer(html):
+        url, title = m.group(1), strip_html(m.group(2))
+        if not title or "bing.com" in url:
+            continue
+        tail = html[m.end():m.end() + 600]
+        pm = re.search(r"<p[^>]*>([\s\S]{0,300}?)</p>", tail, re.I)
+        items.append({
+            "source": "bing",
+            "type": "web",
+            "title": title,
+            "url": url,
+            "snippet": strip_html(pm.group(1)) if pm else "",
+        })
+    return items
+
+
+def cmd_search(args):
+    query = args.query
+    if args.source == "bing":
+        url = ("https://cn.bing.com/search?q=" + urllib.parse.quote(query)
+               + f"&count={args.count}")
+        items = parse_bing(http_get(url))
+    else:
+        raise SystemExit(f"源 {args.source} 尚未通过验证，请改用 browser 模式或等待适配")
+    print(json.dumps(items[: args.count], ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="fetch.py",
                                  description="product-sourcing 数据抓取 CLI")
     ap.add_argument("--version", action="version", version=VERSION)
-    ap.parse_args(argv)
-    return 0
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    ps = sub.add_parser("search", help="检索")
+    ps.add_argument("--source", required=True)
+    ps.add_argument("--query", required=True)
+    ps.add_argument("--count", type=int, default=10)
+    ps.set_defaults(func=cmd_search)
+    args = ap.parse_args(argv)
+    return args.func(args)
 
 
 if __name__ == "__main__":
