@@ -10,6 +10,8 @@ Copy-Item (Join-Path $root "README.md") $stage
 Copy-Item (Join-Path $root "scripts") (Join-Path $stage "scripts") -Recurse
 Copy-Item (Join-Path $root "references") (Join-Path $stage "references") -Recurse
 Copy-Item (Join-Path $root "examples") (Join-Path $stage "examples") -Recurse
+Get-ChildItem -Path $stage -Recurse -Directory -Filter "__pycache__" |
+    Remove-Item -Recurse -Force
 $zip = Join-Path $dist "product-sourcing-1.0.0.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip
