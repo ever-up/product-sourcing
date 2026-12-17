@@ -1,4 +1,4 @@
-# 数据源清单与检索模板（v1.2.0，2026-12-17 端到端实测后更新）
+# 数据源清单与检索模板（2026-12-17 端到端实测后更新）
 
 **诚实口径**：注册表 23 个源 = 脚本直连 2 个（`so360` 限频、`suning`）+ 浏览器 8 个 + 待验证 13 个。被反爬/服务端降级的站点在禁用清单，不硬碰。
 
@@ -47,15 +47,11 @@ cebpubservice、jianyu、qianlima、bidcenter、js_gov、plap、rail95306、aiqi
 
 `zhiliaobiaoxun.com`（知了标讯）等站点的公告页需登录才可查看（实测 302 → /login）。此类链接**不得作为中标证据**：`match` 会把这类记录标记 `public=false`，报告第 2 章不采用，自动列入第 8 章缺口；`stats` 只统计 `public=true` 记录。
 
-## 脚本用法速查
+## 脚本用法
+
+命令清单的唯一权威位置是 `SKILL.md` 的「检索命令」小节，本文件不再重复罗列，以免两处不同步。这里只强调与数据源相关的两条：
 
 ```bash
-python scripts/fetch.py search --source so360 --query "多链路聚合设备厂家" --count 10
-python scripts/fetch.py search --source so360 --query "聚合路由器" --from 2026-01-01 --to 2026-12-31
-python scripts/fetch.py search --source all --query "聚合路由器" --pages 2 --resolve --no-cache
-python scripts/fetch.py stats --input candidates.json
-python scripts/fetch.py cache            # 缓存状态
-python scripts/fetch.py cache --clear
-python scripts/verify_sources.py         # http 语义冒烟
-python scripts/verify_sources.py --pending
+python scripts/verify_sources.py           # http 源语义冒烟
+python scripts/verify_sources.py --pending # 验证 pending 源（晋升前必跑）
 ```

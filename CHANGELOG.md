@@ -1,5 +1,75 @@
 # CHANGELOG
 
+## 1.3.2 (2026-12-17) — 阶段 B：参数矛盾/冲突/取严检测（P1）+ `--source all` 语义修复（P0）
+
+阶段 A 补丁验收后的 P1 修复，不动取数链、不动触发词。
+
+### Fixed
+- **`--source all` 只跑 L1**：原实现把 `all` 硬编码为 `["so360"]`，与 SKILL.md 宣称的
+  "多源聚合"矛盾。现改为 `all` 展开为完整脚本源优先级链 `so360 → suning`（新增
+  `SCRIPT_SOURCE_CHAIN` + `_resolve_sources()`），逐级走完、每级失败记 reason 再降级，
+  不得只跑第一级就收工；L3 WebSearch/浏览器降级由 agent 依据 warning 执行。
+
+### Added
+- **新增 `references/param-conflict-rules.md`**：参数矛盾/冲突/取严规则权威文件，开头写明前置依赖
+  （输入必须带 `source_status`+`relevance`，只对 `matched` 判断，`mismatch` 走「未核验」分支）。
+  覆盖 5 类：① 同参数取严；② 数值范围交集空/互斥；③ 单位口径等价不误判；
+  ④ 硬软冲突硬性优先降权；⑤ 预置互斥对（重量/电池/屏幕、功耗/性能档位、尺寸/端口密度）。
+- **新增 `fetch.py conflict` 子命令**：`conflict --spec spec.json [--json] [--default-relevance]`。
+  输出「冲突清单 + suggested_priority + pause_for_confirmation」。
+- **新增检测函数**：`_parse_constraints`（数值+单位归一化，统一到 GB/kg/Wh/英寸/W/Gbps/口/U）、
+  `_take_strict`（标量字段取严）、`detect_param_conflicts`（按字段分组→取严→预置互斥对）。
+- 单位等价：`1Gbps` 与 `1000Mbps` 归一到 Gbps 后相等，不误判冲突；`mAh` 与 `Wh` 分离不强制换算。
+
+### Changed
+- SKILL.md 第 4 步新增硬约束：结构化参数后、生成偏离表前必须先 `conflict`；
+  检测到矛盾输出「冲突清单+建议优先级+暂停确认」并停机确认，不得自行选定值继续。
+- 单测 63 → **71**（新增 `TestParamConflicts` 8 条）。
+
+### 回归（T08/T10/T11）
+- T08（重量 1.5kg/电池 100Wh/屏幕 17 英寸）→ `mutual_exclusion`，暂停确认，无自行折中。
+- T10（48×10GE/6×40GE/100G 上联/整机 ≤150W）→ 仅 `power/performance` 互斥，端口组向量不误取严。
+- T11（内存 128GB/256GB + 私协议延时≤50ms mismatch）→ 内存取严 256GB，mismatch 参数排除在 unverified，未纳入判断。
+
+## 1.3.1 (2026-12-17) — 轻量补丁：source_status 相关性维度 + 证书二分类
+
+阶段 A 达标后的轻量补丁，不动参数判断规则、不动触发词。
+
+### Added
+- **`source_status` 相关性维度**：有结果但相关性过低（`relevance < 0.3` 且未 `--no-gate`）时，
+  状态由 `ok` 降为 `degraded`，并在 `reason` 追加 `relevance_mismatch`。只改状态标注，不改 items / 参数判断。
+- **证书失败二分类**：`cert` 拆为 `cert_env`（本地 CA 链/信任库缺失，环境问题）与
+  `cert_source`（来源证书自签名/过期/主机名不匹配，可信度受损）。新增 `_cert_kind()` 启发式分类器。
+- **SKILL.md 显式降级指令**：脚本返回 `unavailable` 且 reason 含 `blocked/cert_env/cert_source` 时，
+  agent 必须执行 L3 降级（WebSearch/浏览器），最终报告重算 `degraded` 并保留原始失败原因，
+  严禁把"未获取到数据"写成"无此产品"。
+
+### Changed
+- `fetch.py` 抽出 `build_source_status()` 纯函数（可单测），`cmd_search` 复用。
+- 单测从 52 增至 63：新增 `TestCertKind`（6 条）与 `TestSourceStatus`（5 条）。
+
+## 1.3.0 (2026-12-17)
+
+规范审计后的修复（不含业务逻辑变更）：
+
+### Fixed
+- **frontmatter 越权字段**：`version` 不在五字段白名单内（name/description/license/allowed-tools/metadata），
+  严格校验器可能整段丢弃 frontmatter 导致技能不加载、不触发。已移入 `metadata.version`；
+  同时补 `license` 与 `allowed-tools: Bash, Read, Write, WebFetch, WebSearch`。
+- **相对路径无执行目录**：正文全部命令为 `python scripts/fetch.py ...`，全文未说明 cwd，
+  换工作目录执行必然 file not found。新增「执行前置」小节，命令块统一 `cd "${CODEBUDDY_SKILL_DIR}"`。
+- **`references/output-template.md` 零引用**：第 5 步只写 `match → report`，未指向模板，
+  手工撰写时结构会漂移。第 5 步与降级路径均补强制引用。
+- **CHANGELOG 1.1.0 的源数量与 1.2.0 自相矛盾**（24/14 pending vs 23/13 pending），已注明口径变更。
+
+### Changed
+- **description 重写**：补"交付物形态"（8 章报告/候选对比表/偏离表/缺口清单）与
+  "不适用场景"（纯查公告走 tender-search、批量 BOM 匹配走 mro-inquiry-match、纯排版），
+  降低与同类技能的误命中。
+- **浏览器配方外置**至 `references/browser-recipes.md`（易随站点改版失效的细节不再占正文）。
+- **命令清单单一来源**：`references/sources.md` 不再重复罗列命令，只保留数据源相关两条。
+- README/正文去除硬编码版本号，版本以 frontmatter `metadata.version` 为准。
+
 ## 1.2.0 (2026-12-17)
 
 基于端到端实测（产品：多链路聚合设备；渠道：so360 + 真实浏览器）发现并修复：
@@ -44,7 +114,7 @@
 - INSTALL.md、LICENSE、CHANGELOG；打包脚本自动读取版本号并包含安装说明。
 
 ### Changed
-- README 改为"使用者优先"，并如实标注数据源验证状态（24 源：2 http / 8 browser / 14 pending）。
+- README 改为"使用者优先"，并如实标注数据源验证状态（当时口径 24 源：2 http / 8 browser / 14 pending；v1.2.0 实测复核后修正为 23 源：2 http / 8 browser / 13 pending，见 sources.md）。
 - JSON 输入兼容 UTF-8 BOM；stdout 固定 UTF-8；报告表格转义 `|`；匹配矩阵标题层级修正。
 - 版本号单一来源：`scripts/fetch.py` 的 `VERSION`。
 

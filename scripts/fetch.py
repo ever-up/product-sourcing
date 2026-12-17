@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -19,7 +20,7 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.2"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 CACHE_DIR = Path(os.environ.get("PS_CACHE_DIR",
@@ -38,6 +39,10 @@ EXIT_NETWORK = 2
 EXIT_UNVERIFIED = 3
 EXIT_INPUT = 4
 EXIT_MISMATCH = 5
+
+# 检索相关性闸门阈值：结果标题/摘要命中查询词的比例低于此值，视为"相关性不匹配"，
+# 在 source_status 中降级为 degraded 并追加 relevance_mismatch（只影响状态标注，不动参数判断）。
+RELEVANCE_MIN = 0.3
 
 SOURCES = {
     "so360": {"name": "360搜索", "role": "网页检索（厂家/产品/公告定位）", "mode": "http", "url": "https://www.so.com/", "domain": "so.com"},
@@ -77,6 +82,11 @@ DISABLED = {
     "bing": "服务端对多词查询只返回首词（实测浏览器同样降级），不可用",
 }
 
+# 脚本层可直连的检索源优先级链（对应 references/source-priority.md 的 L1→L2）。
+# `--source all` 展开为整条链，逐级走完、每级失败记 reason 再降级；
+# L3/L4（WebSearch/浏览器/官网 detail）属 agent 层降级，脚本在 warning 中提示，不在本链内。
+SCRIPT_SOURCE_CHAIN = ("so360", "suning")
+
 LOGIN_WALLED_HOSTS = ("zhiliaobiaoxun.com",)
 BID_WORDS = re.compile(r"(中标|招标|采购|成交|公告)")
 DATE_RE = re.compile(r"(20\d{2})[年./-](\d{1,2})[月./-](\d{1,2})日?")
@@ -84,6 +94,63 @@ DATE_RE = re.compile(r"(20\d{2})[年./-](\d{1,2})[月./-](\d{1,2})日?")
 
 class SourceBlocked(ValueError):
     """数据源要求验证码/风控拦截。"""
+
+
+class SourceCertError(ValueError):
+    """SSL 证书校验失败。严禁绕过校验，应降级换源。
+
+    kind 二分类：
+    - cert_env    本地 CA 链缺失/信任库过期（环境问题，修 certifi / 系统 CA 即可）
+    - cert_source 来源证书本身无效（自签名/过期/主机名不匹配，可信度受损）
+    """
+    cert = True
+
+    def __init__(self, msg, kind="cert_env"):
+        super().__init__(msg)
+        self.kind = kind
+
+
+def _is_cert_error(e):
+    """判断异常是否为 SSL 证书校验失败（含被 URLError 包裹的情况）。"""
+    def check(x):
+        return isinstance(x, (ssl.SSLCertVerificationError, ssl.CertificateError))
+
+    if check(e):
+        return True
+    reason = getattr(e, "reason", None)
+    if check(reason):
+        return True
+    cause = e.__cause__ or e.__context__
+    return check(cause)
+
+
+def _cert_kind(e):
+    """把证书校验失败细分为 cert_env / cert_source（仅靠异常链文本启发式判断）。
+
+    判定优先级：
+    - 自签名 / 过期 / 主机名(IP)不匹配 → cert_source（来源证书本身无效）
+    - 无法获取本地颁发者 / 无法验证首证书 / 部分链 → cert_env（本地 CA 链缺失）
+    - 其余（规则未命中）默认 cert_env：真实世界大站的 CERTIFICATE_VERIFY_FAILED
+      多因本地信任库过期，修环境即可，不应轻易怀疑来源。
+    """
+    parts = []
+    for obj in (e, getattr(e, "reason", None), e.__cause__, e.__context__):
+        if obj is None:
+            continue
+        parts.append(str(obj))
+        vm = getattr(obj, "verify_message", None)
+        if vm:
+            parts.append(str(vm))
+    text = " ".join(parts).lower()
+    if any(k in text for k in ("self-signed", "self signed", "expired",
+                               "hostname mismatch", "ip address mismatch")):
+        return "cert_source"
+    if any(k in text for k in ("unable to get local issuer",
+                               "unable to get issuer",
+                               "unable to verify the first certificate",
+                               "partial chain", "unable to certify")):
+        return "cert_env"
+    return "cert_env"
 
 
 def detect_blocked(html, final_url=""):
@@ -216,6 +283,12 @@ def http_get(url, timeout=20, retries=2, use_cache=True):
         except ValueError:
             raise
         except Exception as e:  # noqa: BLE001
+            if _is_cert_error(e):
+                kind = _cert_kind(e)
+                raise SourceCertError(
+                    "SSL 证书校验失败（严禁绕过校验，严禁 verify=False），"
+                    f"已判定为 {kind}，请降级到 WebSearch 公开检索：{url[:80]}",
+                    kind=kind) from e
             last_err = e
             time.sleep(1.0 + attempt)
     raise RuntimeError(f"访问失败（网络错误）: {url[:80]}: {last_err}")
@@ -444,6 +517,31 @@ def _dedupe(items):
 
 # ---------- 检索命令 ----------
 
+def build_source_status(items, rel, blocked, errors, sources,
+                        no_gate=False):
+    """构造 source_status（源级可达性 + 相关性维度）。
+
+    规则（见 references/source-priority.md）：
+    - used 只记录"成功返回数据的源"；失败源一律进 reason，不混入 used。
+    - 有结果但相关性过低（rel < RELEVANCE_MIN 且未 --no-gate）→ degraded，
+      并追加 `relevance_mismatch`（只改状态标注，不改 items / 参数判断）。
+    - 无任何结果 → unavailable。
+    """
+    failures = [e.get("reason") for e in errors if e.get("reason")]
+    failed_sources = {e.get("source") for e in errors}
+    success_sources = [s for s in sources if s not in failed_sources]
+    relevance_mismatch = bool(items) and (rel < RELEVANCE_MIN) and not no_gate
+    if relevance_mismatch:
+        failures = failures + ["relevance_mismatch"]
+    if items:
+        status = "ok" if not (blocked or relevance_mismatch) else "degraded"
+    else:
+        status = "unavailable"
+    return {"status": status,
+            "used": success_sources,
+            "reason": failures}
+
+
 def _search_one(src, query, pages, resolve, use_cache=True):
     if src == "so360":
         items = []
@@ -469,9 +567,21 @@ def _search_one(src, query, pages, resolve, use_cache=True):
     raise ValueError(f"未知数据源: {src}")
 
 
+def _resolve_sources(source_arg):
+    """把 --source 参数展开为脚本源列表。
+
+    `all` → 完整脚本源优先级链（SCRIPT_SOURCE_CHAIN）；否则按逗号拆分为显式源。
+    """
+    if source_arg == "all":
+        return list(SCRIPT_SOURCE_CHAIN)
+    return [s.strip() for s in source_arg.split(",") if s.strip()]
+
+
 def cmd_search(args):
-    sources = (["so360"] if args.source == "all"
-               else [s.strip() for s in args.source.split(",") if s.strip()])
+    # --source all 展开为完整脚本源优先级链（so360 → suning），逐级走完、
+    # 每级失败记 reason 再降级；不得只跑第一级就收工。
+    # WebSearch/浏览器的 L3 降级由 agent 依据 warning / unavailable 执行（见 SKILL.md）。
+    sources = _resolve_sources(args.source)
     if args.match_mode:
         bad = [m for m in args.match_mode if m not in MATCH_MODES]
         if bad:
@@ -493,11 +603,18 @@ def cmd_search(args):
             items.extend(_search_one(src, args.query, args.pages,
                                      args.resolve, use_cache=not args.no_cache))
         except SourceBlocked as e:
-            errors.append({"source": src, "error": str(e), "blocked": True})
+            errors.append({"source": src, "error": str(e),
+                           "reason": f"{src}:blocked", "blocked": True})
+        except SourceCertError as e:
+            kind = getattr(e, "kind", "cert_env")
+            errors.append({"source": src, "error": str(e),
+                           "reason": f"{src}:{kind}"})
         except ValueError as e:
-            errors.append({"source": src, "error": str(e)})
+            errors.append({"source": src, "error": str(e),
+                           "reason": f"{src}:unsupported"})
         except RuntimeError as e:
-            errors.append({"source": src, "error": str(e)})
+            errors.append({"source": src, "error": str(e),
+                           "reason": f"{src}:network"})
     items = apply_filters(
         items,
         keywords=None,
@@ -514,21 +631,25 @@ def cmd_search(args):
     items = _dedupe(items)[: args.count]
     rel = relevance(items, args.query)
     blocked = any(e.get("blocked") for e in errors)
+    source_status = build_source_status(
+        items, rel, blocked, errors, sources, no_gate=args.no_gate)
     result = {"items": items, "errors": errors,
+              "source_status": source_status,
               "relevance": round(rel, 2),
               "note": ("so/brand/caller/winner 等 match_mode 在招标适配器"
                        "接入前按标题+摘要近似；date 从标题/摘要抽取，"
                        "缺失日期的结果不过滤")}
     if blocked:
-        result["warning"] = ("数据源触发验证码风控：请用浏览器打开目标站点"
-                             "检索（见 references/sources.md），或静置数分钟"
-                             "后重试")
+        result["warning"] = ("主源被风控/不可达（source_status=unavailable，"
+                             "reason=blocked）：请降级到 WebSearch/浏览器"
+                             "（见 references/source-priority.md 第 L3 级）"
+                             "继续，不要把空结果判为「无此产品」")
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return EXIT_MISMATCH
     if not items or (rel < 0.3 and not args.no_gate):
         result["warning"] = ("检索结果与查询不匹配（相关性 "
-                             f"{round(rel, 2)}）：请改用浏览器打开目标站点"
-                             "检索，或调整关键词")
+                             f"{round(rel, 2)}）：请降级到 WebSearch/浏览器"
+                             "检索，或调整关键词；源不可达不等于「无此产品」")
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return EXIT_MISMATCH
     print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -553,8 +674,10 @@ def extract_detail(html, url):
 
 def cmd_detail(args):
     html = http_get(args.url, use_cache=not args.no_cache)
-    print(json.dumps(extract_detail(html, args.url), ensure_ascii=False,
-                     indent=2))
+    out = extract_detail(html, args.url)
+    out["source_status"] = {"status": "ok", "used": ["detail"],
+                            "reason": []}
+    print(json.dumps(out, ensure_ascii=False, indent=2))
     return EXIT_OK
 
 
@@ -837,6 +960,301 @@ def cmd_cache(args):
     return EXIT_OK
 
 
+# ---------- 参数矛盾/冲突/取严检测 ----------
+# 规则见 references/param-conflict-rules.md。本模块只做机械检测：
+# 1) 同参数重复不同值→取严；2) 数值范围交集空/预置互斥对→暂停并列冲突；
+# 3) 单位/口径不一致→等价识别不误判；4) 硬性优先、软性降权；
+# 5) 预置互斥对（重量/电池/屏幕、功耗/性能、尺寸/端口密度）。
+# 前置依赖：只对 relevance=matched 的参数做判断；mismatch/未标注→「未核验」分支。
+
+# 单位 → (字段, 换算到基准的因子)。基准：memory→GB、weight→kg、battery→Wh、
+# screen→英寸、power→W、throughput→Gbps、ports→口。
+# 注："ge" 是千兆网口速率，不是端口数单位，故不映射；端口密度由 _PORT_DENSITY_RE
+# 专用处理，避免与内存的 "g"/"t" 单字母歧义。
+_UNIT_FIELD = {
+    # 内存
+    "gb": ("memory", 1.0), "gib": ("memory", 1.0),
+    "tb": ("memory", 1024.0), "tib": ("memory", 1024.0),
+    "mb": ("memory", 1 / 1024), "mib": ("memory", 1 / 1024),
+    "g": ("memory", 1.0), "t": ("memory", 1024.0),
+    # 重量
+    "kg": ("weight", 1.0), "千克": ("weight", 1.0),
+    "克": ("weight", 1 / 1000.0),
+    # 电池（mAh 无法与 Wh 直接换算，记口径 battery_mah 与 battery 分离）
+    "wh": ("battery", 1.0),
+    "mah": ("battery_mah", 1.0),
+    # 屏幕
+    "英寸": ("screen", 1.0), "寸": ("screen", 1.0),
+    "吋": ("screen", 1.0), "inch": ("screen", 1.0),
+    # 功率
+    "w": ("power", 1.0), "kw": ("power", 1000.0),
+    # 吞吐（统一到 Gbps）
+    "gbps": ("throughput", 1.0), "mbps": ("throughput", 0.001),
+    "bps": ("throughput", 1e-9),
+    # 端口
+    "口": ("ports", 1.0), "路": ("ports", 1.0),
+}
+# 字段方向：lower=值越大越严格(≥)，upper=值越小越严格(≤)，用于取严与默认操作符
+_FIELD_DIRECTION = {
+    "memory": "lower", "throughput": "lower", "ports": "lower",
+    "battery": "lower", "screen": "lower",
+    "weight": "upper", "power": "upper", "battery_mah": "lower",
+}
+# 标量字段：同一 field 出现多个不同值才可取严。ports/throughput 是多端口组向量
+# （如 “48×10GE + 6×40GE”），属不同端口组，不参与同参数取严，只用于互斥判断。
+_SCALAR_FIELDS = {"memory", "weight", "battery", "battery_mah",
+                  "screen", "power"}
+
+_SPEC_NUM_RE = re.compile(
+    r"(?P<op>≥|≤|>=|<=|>|<|=)?"
+    r"\s*(?P<num>\d+(?:\.\d+)?)"
+    r"\s*(?P<unit>[A-Za-zμΩ%°]{1,6}|英寸|寸|吋|千克|克|口|路)?")
+_PORT_DENSITY_RE = re.compile(
+    r"(?P<n>\d+)\s*[×xX*]\s*(?P<sp>\d+(?:\.\d+)?)\s*(?P<u>GE|G|Gbps|Mbps)?")
+_UPLINK_RE = re.compile(
+    r"(?P<s>\d+(?:\.\d+)?)\s*G(?!B|E)(?:bps)?"
+    r"\s*(?:上行|上联|uplink|Uplink)")
+_SIZE_RE = re.compile(
+    r"(?P<n>\d+(?:\.\d+)?)\s*(?P<u>U|u|mm|毫米|cm|厘米)\b")
+
+# 预置互斥对判定阈值（可调，工程经验值，见 param-conflict-rules.md 第五节）
+_IMPOSSIBLE_WEIGHT_MAX_KG = 2.0
+_IMPOSSIBLE_BATTERY_MIN_WH = 80.0
+_IMPOSSIBLE_SCREEN_MIN_INCH = 15.0
+_LOW_POWER_MAX_W = 200.0
+_HIGH_PERF_MIN_GBPS = 200.0
+_HIGH_DENSITY_MIN_PORTS = 48
+_COMPACT_SIZE_U = 1.0  # ≤1U 视为紧凑尺寸
+
+
+def _parse_constraints(text):
+    """从参数文本抽取数值约束列表。
+
+    返回 [{"field":..., "op":'ge'|'le'|'gt'|'lt'|'eq'|None,
+           "value":..., "raw":..., "unit":...}]。
+    仅识别可映射到已知字段的数值；其余忽略（不参与判断）。
+    """
+    text = (text or "").strip()
+    out = []
+    # 端口密度 “48×10GE”
+    for m in _PORT_DENSITY_RE.finditer(text):
+        n = int(m.group("n"))
+        sp = float(m.group("sp"))
+        u = (m.group("u") or "GE").upper()
+        # 端口数计入 ports，总容量计入 throughput（统一到 Gbps）
+        out.append({"field": "ports", "op": "ge", "value": float(n),
+                    "raw": m.group(0), "unit": "口"})
+        if u in ("G", "GBPS", "GE"):
+            out.append({"field": "throughput", "op": "ge",
+                        "value": n * sp, "raw": m.group(0), "unit": "Gbps"})
+        elif u == "MBPS":
+            out.append({"field": "throughput", "op": "ge",
+                        "value": n * sp / 1000.0,
+                        "raw": m.group(0), "unit": "Gbps"})
+    # 上行/裸 G：仅匹配带“上行/上联”形态
+    for m in _UPLINK_RE.finditer(text):
+        s = float(m.group("s"))
+        out.append({"field": "throughput", "op": "ge", "value": s,
+                    "raw": m.group(0), "unit": "Gbps"})
+    # 尺寸（≤1U / 19 英寸 / mm 等）
+    for m in _SIZE_RE.finditer(text):
+        n = float(m.group("n"))
+        unit = (m.group("u") or "").lower()
+        # 统一到机架单位 U：1U≈44.45mm；19 英寸宽不参与高度互斥
+        if unit in ("u",):
+            val = n
+        elif unit in ("mm", "毫米"):
+            val = n / 44.45
+        elif unit in ("cm", "厘米"):
+            val = (n * 10) / 44.45
+        else:
+            continue
+        out.append({"field": "size_u", "op": "le", "value": val,
+                    "raw": m.group(0), "unit": "U"})
+    # 通用数值+单位
+    for m in _SPEC_NUM_RE.finditer(text):
+        unit = (m.group("unit") or "").lower().strip()
+        if not unit:
+            continue
+        entry = _UNIT_FIELD.get(unit)
+        if entry is None:
+            continue
+        field, factor = entry
+        value = float(m.group("num")) * factor
+        op_raw = m.group("op")
+        if op_raw:
+            op = {"≥": "ge", ">=": "ge", ">": "gt", "≤": "le",
+                  "<=": "le", "<": "lt", "=": "eq"}[op_raw]
+        else:
+            op = "ge" if _FIELD_DIRECTION.get(field) == "lower" else "le"
+        out.append({"field": field, "op": op, "value": value,
+                    "raw": m.group(0), "unit": unit})
+    return out
+
+
+def _take_strict(field, constraints):
+    """同字段重复不同值→取严。返回 (kept_value, note) 或 (None, None)。"""
+    if field not in _FIELD_DIRECTION:
+        return None, None
+    vals = [c["value"] for c in constraints]
+    if len(set(vals)) <= 1:
+        return None, None
+    direction = _FIELD_DIRECTION[field]
+    kept = max(vals) if direction == "lower" else min(vals)
+    return kept, "已按更严值处理，请确认"
+
+
+def detect_param_conflicts(spec, default_relevance="unverified"):
+    """检测 spec 参数之间的矛盾/冲突。只对 relevance=matched 的参数判断。
+
+    输入 spec：{"product":..., "params":[{"id","text","relevance"?},...]}。
+    返回 {"conflicts":[...], "unverified":[...], "suggested_priority":[...],
+          "pause_for_confirmation":bool}。
+    """
+    params = spec.get("params", []) if isinstance(spec, dict) else spec
+    matched = []       # (param, [constraints])
+    unverified = []    # relevance=mismatch 或未标注的 param
+    for p in params:
+        id_ = p.get("id", "")
+        text = p.get("text", "")
+        rel = (p.get("relevance") or default_relevance)
+        cons = _parse_constraints(text)
+        if rel == "matched":
+            matched.append((p, cons))
+        else:
+            unverified.append({"id": id_, "text": text, "relevance": rel,
+                               "constraints": cons})
+
+    conflicts = []
+    suggested = []
+
+    # 1) 按字段分组（仅 matched）
+    by_field = {}
+    for p, cons in matched:
+        for c in cons:
+            by_field.setdefault(c["field"], []).append((p, c))
+
+    # 2) 同字段重复→取严（仅标量字段；ports/throughput 属多端口组向量，不取严）
+    for field, pairs in by_field.items():
+        if field not in _SCALAR_FIELDS:
+            continue
+        kept, note = _take_strict(field, [c for _, c in pairs])
+        if kept is not None:
+            raws = sorted({c["raw"] for _, c in pairs})
+            conflicts.append({
+                "field": field, "kind": "duplicate_take_strict",
+                "values": raws, "action": "take_strict", "note": note})
+            unit = pairs[0][1]["unit"]
+            suggested.append(f"{field} 取更严值 {kept:g}{unit}")
+
+    # 3) 预置互斥对：重量 vs 电池 vs 屏幕（不可能三角）
+    w = [c for _, c in by_field.get("weight", [])]
+    b = [c for _, c in by_field.get("battery", [])]
+    s = [c for _, c in by_field.get("screen", [])]
+    w_hi = min((c["value"] for c in w if c["op"] in ("le", "lt")),
+               default=None)
+    b_lo = max((c["value"] for c in b if c["op"] in ("ge", "gt")),
+               default=None)
+    s_lo = max((c["value"] for c in s if c["op"] in ("ge", "gt")),
+               default=None)
+    if (w_hi is not None and b_lo is not None and s_lo is not None
+            and w_hi <= _IMPOSSIBLE_WEIGHT_MAX_KG
+            and b_lo >= _IMPOSSIBLE_BATTERY_MIN_WH
+            and s_lo >= _IMPOSSIBLE_SCREEN_MIN_INCH):
+        conflicts.append({
+            "field": "weight/battery/screen", "kind": "mutual_exclusion",
+            "values": [f"重量≤{w_hi:g}kg",
+                       f"电池≥{b_lo:g}Wh", f"屏幕≥{s_lo:g}英寸"],
+            "action": "pause", "note": "物理互斥（不可能三角），请确认优先级"})
+        suggested.append("先确认重量/电池/屏幕三者优先级，不得自行折中")
+
+    # 4) 预置互斥对：功耗 vs 性能档位
+    pwr = [c for _, c in by_field.get("power", [])]
+    pwr_hi = min((c["value"] for c in pwr if c["op"] in ("le", "lt")),
+                 default=None)
+    thr = [c["value"] for _, c in by_field.get("throughput", [])]
+    ports = [c["value"] for _, c in by_field.get("ports", [])]
+    thr_max = max(thr) if thr else 0.0
+    port_max = max(ports) if ports else 0
+    if (pwr_hi is not None and pwr_hi <= _LOW_POWER_MAX_W
+            and (thr_max >= _HIGH_PERF_MIN_GBPS
+                 or port_max >= _HIGH_DENSITY_MIN_PORTS)):
+        conflicts.append({
+            "field": "power/performance", "kind": "mutual_exclusion",
+            "values": [f"功耗≤{pwr_hi:g}W",
+                       f"吞吐峰值约{thr_max:g}Gbps/端口峰值{port_max:g}口"],
+            "action": "pause", "note": "低功耗与高性能档位互斥，请确认优先级"})
+        suggested.append("确认功耗与性能档位优先级，不得自行折中")
+
+    # 5) 预置互斥对：尺寸 vs 端口密度
+    sizes = [c["value"] for _, c in by_field.get("size_u", [])]
+    size_min = min(sizes) if sizes else None
+    port_density = [c["value"] for _, c in by_field.get("ports", [])]
+    pd_max = max(port_density) if port_density else 0
+    if (size_min is not None and size_min <= _COMPACT_SIZE_U
+            and pd_max >= _HIGH_DENSITY_MIN_PORTS):
+        conflicts.append({
+            "field": "size/port_density", "kind": "mutual_exclusion",
+            "values": [f"尺寸≤{size_min:g}U", f"端口密度≥{pd_max:g}口"],
+            "action": "pause", "note": "紧凑尺寸与高端口密度互斥，请确认优先级"})
+        suggested.append("确认尺寸与端口密度优先级，不得自行折中")
+
+    # 5) 单位等价：不误判（说明性输出，不计入 conflicts）
+    # 已在 _canonical 归一化时统一到相同基准，数值相同即等价，天然不冲突。
+
+    pause = any(c["action"] == "pause" for c in conflicts) or \
+        any(c["kind"] == "duplicate_take_strict" for c in conflicts)
+    return {
+        "conflicts": conflicts,
+        "unverified": unverified,
+        "suggested_priority": suggested,
+        "pause_for_confirmation": bool(pause),
+    }
+
+
+def _esc2(s):
+    return str(s).replace("|", "\\|")
+
+
+def render_conflicts_md(conf):
+    L = [f"# 参数冲突清单 — {conf.get('product', '')}", ""]
+    if not conf.get("conflicts"):
+        L.append("- 未检测到参数矛盾/冲突。")
+    else:
+        L.append("| 字段 | 类型 | 原始值 | 处理 | 说明 |")
+        L.append("|---|---|---|---|---|")
+        for c in conf["conflicts"]:
+            L.append(f"| {_esc2(c['field'])} | {c['kind']} "
+                     f"| {'；'.join(_esc2(v) for v in c['values'])} "
+                     f"| {c['action']} | {_esc2(c['note'])} |")
+    L.append("")
+    if conf.get("unverified"):
+        L.append("## 未核验（relevance=mismatch 或未标注，不参与取严/互斥）")
+        for u in conf["unverified"]:
+            L.append(f"- {_esc2(u.get('id'))} {_esc2(u.get('text'))}"
+                     f"（relevance={u.get('relevance')}）")
+        L.append("")
+    if conf.get("suggested_priority"):
+        L.append("## 建议优先级")
+        for s in conf["suggested_priority"]:
+            L.append(f"- {s}")
+        L.append("")
+    L.append(f"## 暂停确认：{'是' if conf.get('pause_for_confirmation') else '否'}")
+    L.append("")
+    if conf.get("pause_for_confirmation"):
+        L.append("> 检测到矛盾/冲突，**已暂停**。请确认优先级后，再继续生成偏离表；"
+                 "**不得自行选定一个值继续。**")
+    return "\n".join(L)
+
+
+def cmd_conflict(args):
+    spec = _load_json(args.spec)
+    conf = detect_param_conflicts(spec, default_relevance=args.default_relevance)
+    print(json.dumps(conf, ensure_ascii=False, indent=2) if args.json
+          else render_conflicts_md(conf))
+    return EXIT_OK
+
+
 def main(argv=None):
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -881,6 +1299,15 @@ def main(argv=None):
     pm.add_argument("--json", action="store_true")
     pm.set_defaults(func=cmd_match)
 
+    pcf = sub.add_parser("conflict", help="参数矛盾/冲突/取严检测"
+                         "（见 references/param-conflict-rules.md）")
+    pcf.add_argument("--spec", required=True)
+    pcf.add_argument("--json", action="store_true")
+    pcf.add_argument("--default-relevance", default="unverified",
+                     help="未标注 relevance 的参数默认取值"
+                          "（matched|mismatch|unverified，默认 unverified）")
+    pcf.set_defaults(func=cmd_conflict)
+
     pr = sub.add_parser("report", help="渲染报告")
     pr.add_argument("--input", required=True)
     pr.add_argument("--extra")
@@ -899,6 +1326,14 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         return args.func(args)
+    except SourceCertError as e:
+        # 证书异常 = 不可信（或本地 CA 链缺失），降级换源，不静默跳过
+        kind = getattr(e, "kind", "cert_env")
+        print(f"错误：{e}。", file=sys.stderr)
+        print(json.dumps({"source_status": {"status": "unavailable",
+                          "used": [], "reason": [f"detail:{kind}"]}},
+                         ensure_ascii=False), file=sys.stdout)
+        return EXIT_NETWORK
     except ValueError as e:
         print(f"错误：{e}", file=sys.stderr)
         return EXIT_INPUT
