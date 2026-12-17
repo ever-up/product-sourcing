@@ -5,6 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 import fetch  # noqa: E402
 
+BASE = Path(__file__).parent
+
 
 class TestGuards(unittest.TestCase):
     def test_rejects_file_scheme(self):
@@ -39,6 +41,34 @@ class TestGuards(unittest.TestCase):
         rel = fetch.relevance(items, "聚合路由器")
         self.assertLess(rel, 1.0)
         self.assertGreaterEqual(rel, 0.3)
+
+
+class TestBlockedDetection(unittest.TestCase):
+    def test_captcha_fixture_detected(self):
+        html = (BASE / "fixtures" / "captcha.html").read_text(
+            encoding="utf-8", errors="replace")
+        self.assertTrue(fetch.detect_blocked(html))
+        self.assertTrue(fetch.detect_blocked("", "http://qcaptcha.so.com/?x"))
+
+    def test_normal_fixture_not_blocked(self):
+        html = (BASE / "fixtures" / "so360.html").read_text(
+            encoding="utf-8", errors="replace")
+        self.assertFalse(fetch.detect_blocked(html))
+
+    def test_cache_self_heals_blocked_entries(self):
+        import tempfile
+        from pathlib import Path as P
+        with tempfile.TemporaryDirectory() as tmp:
+            old = fetch.CACHE_DIR
+            fetch.CACHE_DIR = P(tmp)
+            try:
+                captcha = (BASE / "fixtures" / "captcha.html").read_text(
+                    encoding="utf-8", errors="replace")
+                fetch.cache_store("https://www.so.com/s?q=x", captcha)
+                self.assertIsNone(fetch.cache_load("https://www.so.com/s?q=x"))
+                self.assertEqual(len(list(P(tmp).glob("*.txt"))), 0)
+            finally:
+                fetch.CACHE_DIR = old
 
 
 if __name__ == "__main__":

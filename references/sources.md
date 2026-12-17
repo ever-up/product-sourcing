@@ -1,54 +1,61 @@
-# 数据源清单与检索模板（v1.1.0，2026-12-17 复核）
+# 数据源清单与检索模板（v1.2.0，2026-12-17 端到端实测后更新）
 
-**诚实口径**：注册表共 24 个源。当前**脚本直连并通过语义验证**的只有 2 个：`so360`（360 搜索）、`suning`（苏宁；价格需浏览器）；8 个为浏览器兜底；14 个为待验证（pending）。
+**诚实口径**：注册表 23 个源 = 脚本直连 2 个（`so360` 限频、`suning`）+ 浏览器 8 个 + 待验证 13 个。被反爬/服务端降级的站点在禁用清单，不硬碰。
 
-模式说明：`http` = 脚本直连（已通过语义冒烟）；`browser` = agent 内置浏览器；`pending` = 未验证，需先按"晋升流程"验证。
+模式说明：`http` = 脚本直连（已通过语义冒烟）；`browser` = agent 内置浏览器（交互配方见 SKILL.md）；`pending` = 未验证。
 
 ## http（已验证）
 
-| key | 名称 | 角色 | 检索 URL |
+| key | 名称 | 角色 | 检索 URL | 风控备注 |
+|---|---|---|---|---|
+| so360 | 360 搜索 | 网页检索：厂家/产品/公告定位 | `https://www.so.com/s?q=<kw>`（翻页 `&pn=2`） | **连续约 4 次查询后可能 302 到验证码页（qcaptcha.so.com），冷却 ≥10 分钟**；脚本已识别并不缓存验证码页 |
+| suning | 苏宁易购 | 商品链接（价格需浏览器） | `https://search.suning.com/<kw>/` | 无 |
+
+## browser（内置浏览器；zj_gov 已实测可用）
+
+| key | 名称 | 入口 | 备注 |
 |---|---|---|---|
-| so360 | 360 搜索 | 网页检索：厂家/产品/公告定位 | `https://www.so.com/s?q=<kw>`（翻页 `&pn=2`） |
-| suning | 苏宁易购 | 商品链接（价格需浏览器） | `https://search.suning.com/<kw>/` |
+| zj_gov | 浙江政府采购网 | `https://zfcg.czt.zj.gov.cn/site/category?parentId=600007&childrenCode=ZcyAnnouncement` | **已实测**：栏目页自带检索表单，操作配方见 SKILL.md；"暂无数据"表示该省确无命中 |
+| zcy | 政采云 | 从 `https://www.zcygov.cn/` 首页导航进"采购公告"再检索 | 旧深链 URL 已失效（实测 404），勿再用 |
+| ggzy | 全国公共资源交易平台 | `https://www.ggzy.gov.cn/` 站内检索 | JS 重 |
+| gd_gov | 广东政府采购网 | `https://gdgpo.czt.gd.gov.cn/` | SPA |
+| sgcc | 国家电网电子商务平台 | `https://ecp.sgcc.com.cn/` | SPA |
+| ct_ygcg | 中国电信阳光采购 | `https://caigou.chinatelecom.com.cn/` | SPA |
+| cmcc | 中国移动采购与招标 | `https://b2b.10086.cn/` | SPA |
+| ecommerce | 1688/京东/淘宝 | 1688 `https://s.1688.com/selloffer/offer_search.htm?keywords=<kw>`；京东 `https://search.jd.com/Search?keyword=<kw>&enc=utf-8`；淘宝 `https://s.taobao.com/search?q=<kw>` | 反爬强，需登录的页面按"登录墙规则"处理 |
 
-> 备注：360 结果链接为 `so.com/link?m=...` 跳转格式（脚本 URL 中显示为原样链接）；需要最终地址时用 `search --resolve` 解析。必应（bing）因国内版对多词查询只返回首词结果，已从 http 降为 pending（浏览器兜底）。
+## pending（未验证）13 个
 
-## browser（内置浏览器）
+cebpubservice、jianyu、qianlima、bidcenter、js_gov、plap、rail95306、aiqicha、suqi、huangye88、mic、makepolo、chinacn。
 
-| key | 名称 | 检索入口 |
-|---|---|---|
-| zcy | 政采云 | `https://www.zcygov.cn/luban/announcement/announcementlist?keyword=<kw>` |
-| ggzy | 全国公共资源交易平台 | `https://www.ggzy.gov.cn/` 站内检索 |
-| gd_gov | 广东政府采购网 | `https://gdgpo.czt.gd.gov.cn/` 站内检索 |
-| sgcc | 国家电网电子商务平台 | `https://ecp.sgcc.com.cn/` 站内检索 |
-| ct_ygcg | 中国电信阳光采购 | `https://caigou.chinatelecom.com.cn/` 站内检索 |
-| cmcc | 中国移动采购与招标 | `https://b2b.10086.cn/` 站内检索 |
-| ecommerce | 1688/京东/淘宝 | 1688 `https://s.1688.com/selloffer/offer_search.htm?keywords=<kw>`；京东 `https://search.jd.com/Search?keyword=<kw>&enc=utf-8`；淘宝 `https://s.taobao.com/search?q=<kw>` |
+**晋升流程**：浏览器实测检索 → 记录 URL 模板与解析规则 → `SOURCES[key]["search_tpl"]` + 解析函数 + fixture 测试 → `verify_sources.py --pending` → 改 `mode="http"` 并更新本文件。未完成不得标 http。
 
-## pending（未验证，需晋升）
+## 禁用（实测不可用）
 
-cebpubservice（中国招标投标公共服务平台）、jianyu（剑鱼标讯）、qianlima（千里马）、bidcenter（中国采招网）、zj_gov（浙江政采）、js_gov（江苏政采）、plap（军队采购网）、rail95306（国铁采购）、aiqicha（爱企查）、suqi（顺企网）、huangye88（黄页88）、mic（中国制造网）、makepolo（马可波罗）、chinacn（中国供应商）、bing（必应）。
+| 站点 | 原因 |
+|---|---|
+| 必应 cn.bing.com | 服务端对多词查询只返回首词结果；**实测真实浏览器同样降级**，不可救 |
+| ccgp.gov.cn | "频繁访问"拦截 |
+| gsxt.gov.cn / cx.cnca.cn | 521 反爬 |
+| okcis.cn | 403 |
+| 联通采购 | 412 |
+| 百度爱采购 | 403 安全验证 |
+| 慧聪 | 连接失败 |
+| 搜狗 | 加密页 |
 
-**晋升流程（把 pending 变成 http）**：
-1. 用浏览器打开站点检索一次，记录真实检索 URL 模板；
-2. 在 `scripts/fetch.py` 的 `SOURCES[key]` 增加 `"search_tpl": "<URL 含 {query}>"`，并编写解析函数；
-3. 运行 `python scripts/verify_sources.py --pending` 确认可达；
-4. 为解析函数写 fixture 测试；
-5. 把 `mode` 改为 `http`，更新本文件。**未完成上述步骤的源不得标记 http。**
+## 登录墙规则（重要）
 
-## 禁用源（实测反爬/不可达，不硬碰）
-
-ccgp.gov.cn（频繁访问拦截）、gsxt.gov.cn（521）、cx.cnca.cn（521）、okcis.cn（403）、联通采购（412）、百度爱采购（403）、慧聪（连接失败）、搜狗（加密页）。
+`zhiliaobiaoxun.com`（知了标讯）等站点的公告页需登录才可查看（实测 302 → /login）。此类链接**不得作为中标证据**：`match` 会把这类记录标记 `public=false`，报告第 2 章不采用，自动列入第 8 章缺口；`stats` 只统计 `public=true` 记录。
 
 ## 脚本用法速查
 
 ```bash
 python scripts/fetch.py search --source so360 --query "多链路聚合设备厂家" --count 10
-python scripts/fetch.py search --source all --query "聚合路由器" --pages 2 --resolve
-python scripts/fetch.py search --source so360 --query "多链路聚合设备" --keyword-group '["5G"]' --exclude "维保,维修"
-python scripts/fetch.py detail --url "http://www.cnqyt.cn/product-20070913592429827.aspx"
-python scripts/verify_sources.py            # http 语义冒烟
-python scripts/verify_sources.py --pending  # 尝试 pending 源
+python scripts/fetch.py search --source so360 --query "聚合路由器" --from 2026-01-01 --to 2026-12-31
+python scripts/fetch.py search --source all --query "聚合路由器" --pages 2 --resolve --no-cache
+python scripts/fetch.py stats --input candidates.json
+python scripts/fetch.py cache            # 缓存状态
+python scripts/fetch.py cache --clear
+python scripts/verify_sources.py         # http 语义冒烟
+python scripts/verify_sources.py --pending
 ```
-
-注意：`http` 源解析规则随站点改版可能失效；`verify_sources.py` 语义冒烟失败或 `search` 返回 `warning` 时，改用 browser 模式并在报告缺口里注明。

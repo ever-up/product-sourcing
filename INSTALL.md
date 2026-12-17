@@ -2,7 +2,7 @@
 
 ## 使用者安装（无需任何开发环境）
 
-方式 A（Qoder）：设置/技能管理 → 「安装技能」→ 选择 `product-sourcing-1.1.0.zip` → 技能列表出现 `product-sourcing` 即完成。
+方式 A（Qoder）：设置/技能管理 → 「安装技能」→ 选择 `product-sourcing-1.2.0.zip` → 技能列表出现 `product-sourcing` 即完成。
 
 方式 B（任意 AI 助手）：把 zip 文件发给 AI，说"把这个 zip 安装为技能"。AI 会解压到技能目录：
 - Qoder（Windows）：`C:\Users\<用户名>\.qoder\skills\product-sourcing\`
@@ -15,7 +15,7 @@
 ## 验证
 
 1. 技能列表中出现 `product-sourcing`；
-2. （可选，需 Python）在技能目录执行：`python scripts/fetch.py --version` → 输出 `1.1.0`。
+2. （可选，需 Python）在技能目录执行：`python scripts/fetch.py --version` → 输出 `1.2.0`。
 
 ## 使用示例
 

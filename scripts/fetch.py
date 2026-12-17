@@ -19,7 +19,7 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 CACHE_DIR = Path(os.environ.get("PS_CACHE_DIR",
@@ -42,13 +42,12 @@ EXIT_MISMATCH = 5
 SOURCES = {
     "so360": {"name": "360搜索", "role": "网页检索（厂家/产品/公告定位）", "mode": "http", "url": "https://www.so.com/", "domain": "so.com"},
     "suning": {"name": "苏宁易购", "role": "商品链接/价格(浏览器)", "mode": "http", "url": "https://search.suning.com/", "domain": "search.suning.com"},
-    "bing": {"name": "必应搜索", "role": "浏览器兜底（国内版多词查询降级）", "mode": "pending", "url": "https://cn.bing.com/", "domain": "cn.bing.com"},
     "cebpubservice": {"name": "中国招标投标公共服务平台", "role": "工程/服务招标公告", "mode": "pending", "url": "http://www.cebpubservice.com/", "domain": "cebpubservice.com"},
     "jianyu": {"name": "剑鱼标讯", "role": "多源聚合", "mode": "pending", "url": "https://www.jianyu360.cn/", "domain": "jianyu360.cn"},
     "qianlima": {"name": "千里马招标网", "role": "招标/中标检索", "mode": "pending", "url": "https://www.qianlima.com/", "domain": "qianlima.com"},
     "bidcenter": {"name": "中国采招网", "role": "招标/中标检索", "mode": "pending", "url": "https://www.bidcenter.com.cn/", "domain": "bidcenter.com.cn"},
     "zcy": {"name": "政采云", "role": "多省政府采购", "mode": "browser", "url": "https://www.zcygov.cn/", "domain": "zcygov.cn"},
-    "zj_gov": {"name": "浙江政府采购网", "role": "省级政府采购", "mode": "pending", "url": "https://zfcg.czt.zj.gov.cn/", "domain": "zfcg.czt.zj.gov.cn"},
+    "zj_gov": {"name": "浙江政府采购网", "role": "省级政府采购（浏览器实测可用）", "mode": "browser", "url": "https://zfcg.czt.zj.gov.cn/", "domain": "zfcg.czt.zj.gov.cn"},
     "js_gov": {"name": "江苏政府采购网", "role": "省级政府采购", "mode": "pending", "url": "http://www.ccgp-jiangsu.gov.cn/", "domain": "ccgp-jiangsu.gov.cn"},
     "gd_gov": {"name": "广东政府采购网", "role": "省级政府采购", "mode": "browser", "url": "https://gdgpo.czt.gd.gov.cn/", "domain": "gdgpo.czt.gd.gov.cn"},
     "ggzy": {"name": "全国公共资源交易平台", "role": "工程交易", "mode": "browser", "url": "https://www.ggzy.gov.cn/", "domain": "ggzy.gov.cn"},
@@ -75,7 +74,44 @@ DISABLED = {
     "aicaigou": "403 安全验证",
     "hc360": "连接失败",
     "sogou": "加密页",
+    "bing": "服务端对多词查询只返回首词（实测浏览器同样降级），不可用",
 }
+
+LOGIN_WALLED_HOSTS = ("zhiliaobiaoxun.com",)
+BID_WORDS = re.compile(r"(中标|招标|采购|成交|公告)")
+DATE_RE = re.compile(r"(20\d{2})[年./-](\d{1,2})[月./-](\d{1,2})日?")
+
+
+class SourceBlocked(ValueError):
+    """数据源要求验证码/风控拦截。"""
+
+
+def detect_blocked(html, final_url=""):
+    if final_url and "qcaptcha." in final_url:
+        return True
+    head = html[:6000]
+    return ("访问异常" in head) or ("qcaptcha.so.com" in head)
+
+
+def extract_item_date(*texts):
+    for t in texts:
+        m = DATE_RE.search(t or "")
+        if m:
+            y, mo, d = m.groups()
+            try:
+                return f"{int(y):04d}-{int(mo):02d}-{int(d):02d}"
+            except ValueError:
+                continue
+    return ""
+
+
+def classify_item(it):
+    """标注结果类型（bid/web）并从标题/摘要中抽取公告日期。"""
+    text = it.get("title") or ""
+    it["date"] = extract_item_date(text, it.get("snippet") or "")
+    if BID_WORDS.search(text) or BID_WORDS.search(it.get("snippet") or ""):
+        it["type"] = "bid"
+    return it
 
 
 def throttle(domain, interval=None):
@@ -99,7 +135,11 @@ def cache_load(url):
         return None
     if time.time() - p.stat().st_mtime > CACHE_TTL:
         return None
-    return p.read_text(encoding="utf-8", errors="replace")
+    text = p.read_text(encoding="utf-8", errors="replace")
+    if detect_blocked(text):
+        p.unlink(missing_ok=True)  # 自愈：验证码/拦截页不入缓存
+        return None
+    return text
 
 
 def cache_store(url, text):
@@ -130,12 +170,13 @@ def check_url_allowed(url):
     return p
 
 
-def http_get(url, timeout=20, retries=2):
+def http_get(url, timeout=20, retries=2, use_cache=True):
     check_url_allowed(url)
     domain = urllib.parse.urlparse(url).netloc
-    cached = cache_load(url)
-    if cached is not None:
-        return cached
+    if use_cache:
+        cached = cache_load(url)
+        if cached is not None:
+            return cached
     last_err = None
     for attempt in range(retries + 1):
         throttle(domain)
@@ -165,7 +206,12 @@ def http_get(url, timeout=20, retries=2):
                     text = raw.decode(enc, errors="replace")
                 except LookupError:
                     text = raw.decode("utf-8", errors="replace")
-            cache_store(url, text)
+                if detect_blocked(text, resp.geturl()):
+                    raise SourceBlocked(
+                        "源被要求验证码/风控拦截，请稍后重试或改用浏览器："
+                        f"{url[:60]}")
+            if use_cache:
+                cache_store(url, text)
             return text
         except ValueError:
             raise
@@ -398,23 +444,25 @@ def _dedupe(items):
 
 # ---------- 检索命令 ----------
 
-def _search_one(src, query, pages, resolve):
+def _search_one(src, query, pages, resolve, use_cache=True):
     if src == "so360":
         items = []
         for pn in range(max(1, pages)):
             url = "https://www.so.com/s?q=" + urllib.parse.quote(query)
             if pn:
                 url += f"&pn={pn + 1}"
-            items.extend(parse_so360(http_get(url)))
+            items.extend(parse_so360(http_get(url, use_cache=use_cache)))
+        items = [classify_item(it) for it in items]
         if resolve:
             for it in items:
                 it["url"] = resolve_redirect(it["url"])
         return items
     if src == "suning":
         url = "https://search.suning.com/" + urllib.parse.quote(query) + "/"
-        return parse_suning(http_get(url))
+        return parse_suning(http_get(url, use_cache=use_cache))
     if src == "bing":
-        raise ValueError("必应源需浏览器兜底（国内版对多词查询只返回首词结果）")
+        raise ValueError("必应源不可用（服务端降级，浏览器同样失效），"
+                         "请改用 so360 或浏览器打开目标站点")
     if src in SOURCES:
         raise ValueError(f"源 {src} 未验证（mode={SOURCES[src]['mode']}），"
                          f"请改用 so360 或浏览器模式")
@@ -443,7 +491,9 @@ def cmd_search(args):
     for src in sources:
         try:
             items.extend(_search_one(src, args.query, args.pages,
-                                     args.resolve))
+                                     args.resolve, use_cache=not args.no_cache))
+        except SourceBlocked as e:
+            errors.append({"source": src, "error": str(e), "blocked": True})
         except ValueError as e:
             errors.append({"source": src, "error": str(e)})
         except RuntimeError as e:
@@ -456,12 +506,25 @@ def cmd_search(args):
                           if e.strip()],
         region=args.region,
     )
+    if args.date_from or args.date_to:
+        lo = args.date_from or "0000-00-00"
+        hi = args.date_to or "9999-99-99"
+        items = [it for it in items
+                 if not it.get("date") or lo <= it["date"] <= hi]
     items = _dedupe(items)[: args.count]
     rel = relevance(items, args.query)
+    blocked = any(e.get("blocked") for e in errors)
     result = {"items": items, "errors": errors,
               "relevance": round(rel, 2),
               "note": ("so/brand/caller/winner 等 match_mode 在招标适配器"
-                       "接入前按标题+摘要近似")}
+                       "接入前按标题+摘要近似；date 从标题/摘要抽取，"
+                       "缺失日期的结果不过滤")}
+    if blocked:
+        result["warning"] = ("数据源触发验证码风控：请用浏览器打开目标站点"
+                             "检索（见 references/sources.md），或静置数分钟"
+                             "后重试")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return EXIT_MISMATCH
     if not items or (rel < 0.3 and not args.no_gate):
         result["warning"] = ("检索结果与查询不匹配（相关性 "
                              f"{round(rel, 2)}）：请改用浏览器打开目标站点"
@@ -489,7 +552,7 @@ def extract_detail(html, url):
 
 
 def cmd_detail(args):
-    html = http_get(args.url)
+    html = http_get(args.url, use_cache=not args.no_cache)
     print(json.dumps(extract_detail(html, args.url), ensure_ascii=False,
                      indent=2))
     return EXIT_OK
@@ -539,12 +602,15 @@ def match_matrix(spec, candidates):
             if d and not _DATE_RE.fullmatch(d):
                 raise ValueError(
                     f"中标记录日期需为 YYYY-MM-DD（候选 {c.get('name')}）")
+            host = urllib.parse.urlparse(url).netloc.lower() if url else ""
+            public = not any(host.endswith(h) for h in LOGIN_WALLED_HOSTS)
             records.append({
                 "title": r.get("title", ""), "pub_date": d,
                 "purchaser": r.get("purchaser", ""),
                 "winner": r.get("winner", ""), "brand": r.get("brand", ""),
                 "model": r.get("model", ""), "amount": r.get("amount", ""),
                 "unit_price": r.get("unit_price", ""), "url": url,
+                "public": public,
             })
         out["candidates"].append({
             "name": c.get("name", ""), "vendor": c.get("vendor", ""),
@@ -576,9 +642,11 @@ def render_matrix_md(m):
 def _render_bid_table(candidates):
     rows = []
     for c in candidates:
-        rows.extend(c.get("bid_records") or [])
+        rows.extend(r for r in (c.get("bid_records") or [])
+                    if r.get("public", True))
     if not rows:
-        return ["- 未检索到结构化中标记录（禁止引用无来源数据）"]
+        return ["- 未检索到可公开复现的结构化中标记录（禁止引用无来源数据或"
+                "需登录页面）"]
     L = ["| 公告标题 | 日期 | 采购单位 | 中标单位 | 品牌 | 型号 | 金额/单价 | 来源链接 |",
          "|---|---|---|---|---|---|---|---|"]
     for r in rows:
@@ -628,6 +696,13 @@ def render_report(m, extra=None):
         L.append("")
     L += ["## 8. 数据缺口与下一步", ""]
     L += [f"- {g}" for g in extra.get("gaps", [])] or ["- （未填写）"]
+    hidden = [r for c in m["candidates"] for r in (c.get("bid_records") or [])
+              if not r.get("public", True)]
+    if hidden:
+        L.append(f"- 另有 {len(hidden)} 条中标来源需登录、不可公开复现，"
+                 f"未采用为证据（需人工核验或换公开来源）：")
+        for r in hidden:
+            L.append(f"  - {r.get('title') or '（无标题）'}：{r.get('url')}")
     L.append("")
     return "\n".join(L)
 
@@ -647,6 +722,112 @@ def cmd_report(args):
     m = _load_json(args.input)
     extra = _load_json(args.extra) if args.extra else {}
     print(render_report(m, extra))
+    return EXIT_OK
+
+
+_PRICE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(万)?")
+
+
+def parse_price(text):
+    """'55000元/台'→55000；'5.5万'→55000；无法解析返回 None。"""
+    if not text:
+        return None
+    m = _PRICE_RE.search(str(text).replace(",", ""))
+    if not m:
+        return None
+    v = float(m.group(1))
+    if m.group(2) == "万":
+        v *= 10000
+    return v
+
+
+def _median(vals):
+    s = sorted(vals)
+    n = len(s)
+    if not n:
+        return None
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+
+def compute_stats(data):
+    candidates = data.get("candidates", []) if isinstance(data, dict) else data
+    brands, purchasers, winners, prices = {}, {}, {}, []
+    total = 0
+    for c in candidates:
+        for r in c.get("bid_records") or []:
+            if not r.get("public", True):
+                continue
+            total += 1
+            for key, bucket in (("brand", brands),
+                                ("purchaser", purchasers),
+                                ("winner", winners)):
+                v = (r.get(key) or "").strip()
+                if v:
+                    bucket[v] = bucket.get(v, 0) + 1
+            p = parse_price(r.get("unit_price") or r.get("amount"))
+            if p:
+                prices.append(p)
+    top = lambda d: dict(sorted(d.items(), key=lambda kv: -kv[1])[:10])
+    return {
+        "bid_records": total,
+        "brands": top(brands),
+        "purchasers": top(purchasers),
+        "winners": top(winners),
+        "price": {"count": len(prices),
+                  "min": min(prices) if prices else None,
+                  "median": _median(prices),
+                  "max": max(prices) if prices else None},
+    }
+
+
+def render_stats_md(s):
+    L = [f"# 中标统计（样本 {s['bid_records']} 条）", ""]
+    for title, key in (("Top 品牌", "brands"),
+                       ("Top 采购单位", "purchasers"),
+                       ("Top 中标单位", "winners")):
+        L.append(f"## {title}")
+        if s[key]:
+            L += ["| 名称 | 次数 |", "|---|---|"]
+            L += [f"| {_esc(k)} | {v} |" for k, v in s[key].items()]
+        else:
+            L.append("- 未检索到")
+        L.append("")
+    p = s["price"]
+    L.append("## 单价区间（基于可解析的金额/单价字段）")
+    if p["count"]:
+        L.append(f"- 样本 {p['count']} 条：最低 {p['min']:.0f} 元，"
+                 f"中位 {p['median']:.0f} 元，最高 {p['max']:.0f} 元")
+    else:
+        L.append("- 未检索到可解析的价格证据")
+    L.append("")
+    return "\n".join(L)
+
+
+def cmd_stats(args):
+    s = compute_stats(_load_json(args.input))
+    print(json.dumps(s, ensure_ascii=False, indent=2) if args.json
+          else render_stats_md(s))
+    return EXIT_OK
+
+
+def cmd_cache(args):
+    files = list(CACHE_DIR.glob("*.txt")) if CACHE_DIR.exists() else []
+    if args.clear:
+        n = 0
+        for f in files:
+            f.unlink(missing_ok=True)
+            n += 1
+        print(f"已清除 {n} 个缓存文件（{CACHE_DIR}）")
+        return EXIT_OK
+    blocked = 0
+    for f in files:
+        try:
+            if detect_blocked(f.read_text(encoding="utf-8", errors="replace")):
+                blocked += 1
+        except Exception:  # noqa: BLE001
+            pass
+    print(json.dumps({"files": len(files), "blocked_like": blocked,
+                      "dir": str(CACHE_DIR)}, ensure_ascii=False))
     return EXIT_OK
 
 
@@ -676,10 +857,16 @@ def main(argv=None):
                     help="解析跳转链接为最终 URL（逐条请求，较慢）")
     ps.add_argument("--no-gate", action="store_true",
                     help="关闭相关性闸门")
+    ps.add_argument("--from", dest="date_from", metavar="YYYY-MM-DD",
+                    help="起始日期（基于标题/摘要抽取的公告日期）")
+    ps.add_argument("--to", dest="date_to", metavar="YYYY-MM-DD",
+                    help="截止日期")
+    ps.add_argument("--no-cache", action="store_true", help="跳过本地缓存")
     ps.set_defaults(func=cmd_search)
 
     pd = sub.add_parser("detail", help="详情抽取（仅 http/https 公网地址）")
     pd.add_argument("--url", required=True)
+    pd.add_argument("--no-cache", action="store_true")
     pd.set_defaults(func=cmd_detail)
 
     pm = sub.add_parser("match", help="参数匹配矩阵")
@@ -692,6 +879,16 @@ def main(argv=None):
     pr.add_argument("--input", required=True)
     pr.add_argument("--extra")
     pr.set_defaults(func=cmd_report)
+
+    pst = sub.add_parser("stats", help="中标统计（品牌/采购单位/中标单位/单价区间）")
+    pst.add_argument("--input", required=True,
+                     help="candidates.json 或 match 输出的 matrix.json")
+    pst.add_argument("--json", action="store_true")
+    pst.set_defaults(func=cmd_stats)
+
+    pc = sub.add_parser("cache", help="缓存检查/清理")
+    pc.add_argument("--clear", action="store_true")
+    pc.set_defaults(func=cmd_cache)
 
     args = ap.parse_args(argv)
     try:

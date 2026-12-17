@@ -50,6 +50,16 @@ class TestMatch(unittest.TestCase):
         self.assertEqual(recs[0]["brand"], "乾元通")
         self.assertEqual(recs[0]["pub_date"], "2026-07-24")
 
+    def test_login_walled_record_marked_non_public(self):
+        m = fetch.match_matrix(self.spec, self.cands)
+        self.assertFalse(m["candidates"][0]["bid_records"][0]["public"])
+
+    def test_public_record_kept(self):
+        self.cands[0]["bid_records"][0]["url"] = \
+            "https://zfcg.czt.zj.gov.cn/site/detail?articleId=x"
+        m = fetch.match_matrix(self.spec, self.cands)
+        self.assertTrue(m["candidates"][0]["bid_records"][0]["public"])
+
     def test_invalid_bid_record_url_rejected(self):
         self.cands[0]["bid_records"][0]["url"] = "见公告"
         with self.assertRaises(ValueError):

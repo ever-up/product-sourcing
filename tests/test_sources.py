@@ -7,8 +7,8 @@ import fetch  # noqa: E402
 
 
 class TestSources(unittest.TestCase):
-    def test_24_sources(self):
-        self.assertEqual(len(fetch.SOURCES), 24)
+    def test_23_sources(self):
+        self.assertEqual(len(fetch.SOURCES), 23)
 
     def test_modes_valid(self):
         for k, s in fetch.SOURCES.items():
@@ -17,7 +17,12 @@ class TestSources(unittest.TestCase):
     def test_verified_http_sources(self):
         self.assertEqual(fetch.SOURCES["so360"]["mode"], "http")
         self.assertEqual(fetch.SOURCES["suning"]["mode"], "http")
-        self.assertEqual(fetch.SOURCES["bing"]["mode"], "pending")
+
+    def test_bing_disabled(self):
+        self.assertIn("bing", fetch.DISABLED)
+        self.assertNotIn("bing", fetch.SOURCES)
+
+    def test_ccgp_disabled(self):
         self.assertIn("ccgp", fetch.DISABLED)
 
 
