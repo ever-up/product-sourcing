@@ -1,7 +1,7 @@
 ---
 name: product-sourcing
 description: 给定产品名称与参数要求，检索公开信息、比对参数并交付一份带证据的选型报告。当用户要"找这个产品是谁家造的/多少钱/有没有同款替代/参数能不能对上"，需要产品链接、生产厂家、历史中标价、厂家联系方式时使用。适用：新品寻源、投标选型、参数逐条应答、找替代型号、摸同行报价。产出：候选产品对比表 + 参数逐条偏离表（满足/部分满足/存疑/未检索到）+ 中标记录佐证 + 价格区间 + 厂家联系方式 + 数据缺口清单。触发词：找产品、找厂家、产品寻源、查中标价格、中标品牌、参数对比、参数应答、厂家联系方式、询价、选型、同款产品、替代型号、供应商推荐。不适用于：只查招标公告原文或开标时间（用 tender-search）、已有 BOM 清单批量匹配商品（用 mro-inquiry-match）、只做文档排版或参数摘录。
-license: MIT
+license: proprietary
 allowed-tools: Bash, Read, Write, WebFetch, WebSearch
 metadata:
   version: 1.3.2
@@ -65,10 +65,10 @@ python scripts/fetch.py conflict --spec spec.json --json       # 输出冲突清
 > 本节是命令的唯一权威清单；`references/sources.md` 不再重复罗列，只放数据源与模板。
 
 要点：
-- 输出 `{"items","errors","relevance","warning"?,"source_status"}`；`items[].type=bid|web`、`items[].date` 为从标题/摘要抽取的公告日期。
+- 输出 `{"items","errors","relevance","warning"?,"source_status"}`；`items[].type=bid|web|product`（`bid`=招标/中标公告、`web`=普通网页、`product`=苏宁商品条目）、`items[].date` 为从标题/摘要抽取的公告日期（suning 商品条目无 `date` 字段）。
 - **验证码风控**：触发时 `errors[].blocked=true`、`source_status.status="unavailable"`、`reason=["so360:blocked"]`，脚本退出码 `5`。此时**必须**降级到浏览器 / WebSearch（L3），而不是就此返回空结果。
 - **SSL 证书错误**：`detail` 遇到 `CERTIFICATE_VERIFY_FAILED` 时，脚本自动二分类——`cert_env`（自本地信任库/CA 链缺失，环境问题）或 `cert_source`（来源证书自签名/过期/主机名不匹配，来源可信度受损），标记该源 `reason=detail:cert_env|cert_source`，降级到 WebSearch 公开检索**（必须执行，见上文"显式降级指令"）**。`cert_source` 在输出标注"来源可信度降低"。**严禁关闭证书校验（verify=False / --insecure）绕过**；`cert_env` 修环境（更新 certifi / 系统 CA），不改技能逻辑。
-- 退出码：`0` 成功；`2` 网络失败；`3` 源未验证；`4` 输入错误/安全拦截；`5` 验证码或不匹配。
+- 退出码：`0` 成功；`2` 网络失败；`4` 输入错误/安全拦截；`5` 验证码或不匹配。
 - `--no-cache` 跳过缓存（时效性敏感时使用）；JSON 输入兼容 BOM。
 
 ## 浏览器检索
@@ -95,7 +95,7 @@ python scripts/fetch.py conflict --spec spec.json --json       # 输出冲突清
 3. 联系方式：官网"联系我们"优先；黄页来源标注"需核实"。
 
 ### 第 4 步：参数匹配
-四态：满足/部分满足（**必须附证据文本 + http(s) 公开链接，否则 match 直接报错**）/存疑/未检索到。
+四态：满足/部分满足（**必须附证据文本 + http(s) 公开链接，否则 match 直接报错**）/存疑/未检索到。偏离表列含「投标可用性」，由四态推导（见 `references/output-template.md` 第 5 章）：满足→可应答、部分满足→需厂商书面确认、存疑→需核验、未检索到→留空（不得当作不符）。
 
 **参数矛盾/冲突/取严检测（硬约束，见 `references/param-conflict-rules.md`）**：结构化参数后、生成偏离表前，必须先跑 `conflict --spec spec.json`（参数需带 `relevance` 标注）。**检测到矛盾/冲突时，必须输出「冲突清单 + 建议优先级 + 暂停确认」，并停下来请求用户确认，不得自行选定一个值继续生成偏离表。** 只对 `relevance=matched` 的参数做矛盾/取严判断；`relevance=mismatch` 的参数先走「未核验」分支，不参与取严、不参与互斥。
 

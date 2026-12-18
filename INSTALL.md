@@ -1,10 +1,12 @@
 # 安装说明（INSTALL）
 
-## 使用者安装（无需任何开发环境）
+## 使用者安装（无需任何开发环境，仅限内部使用）
 
 方式 A（Qoder）：设置/技能管理 → 「安装技能」→ 选择 `product-sourcing-<版本>.zip`（如 1.3.2） → 技能列表出现 `product-sourcing` 即完成。
 
-方式 B（任意 AI 助手）：把 zip 文件发给 AI，说"把这个 zip 安装为技能"。AI 会解压到技能目录：
+方式 B（任意 AI 助手）：把 zip 文件发给内部同事使用的 AI，说"把这个 zip 安装为技能"。AI 会解压到技能目录：
+- WorkBuddy（Windows）：`C:\Users\<用户名>\.workbuddy\skills\product-sourcing\`
+- WorkBuddy（macOS/Linux）：`~/.workbuddy/skills/product-sourcing/`
 - Qoder（Windows）：`C:\Users\<用户名>\.qoder\skills\product-sourcing\`
 - Qoder（macOS/Linux）：`~/.qoder/skills/product-sourcing/`
 - 国内版 Qoder：把 `.qoder` 换成 `.qoder-cn`

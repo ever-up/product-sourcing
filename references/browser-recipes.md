@@ -18,7 +18,7 @@
    document.querySelector('button.search-btn').click();
    ```
 
-3. 结果提取：`[...document.querySelectorAll('a')].filter(a => a.href.includes('/site/detail'))`，标题即公告名；正文用 `python scripts/fetch.py detail --url <链接>` 抽取。
+3. 结果提取：`[...document.querySelectorAll('a')].filter(a => a.href.includes('/site/detail'))`，标题即公告名；浙江政采详情页为 SPA，`fetch.py detail` 只能抽到骨架脚本（无正文），**正文用浏览器读 `innerText` 提取**（点击公告条目进入详情页后取 `document.querySelector('.detail').innerText` 或正文容器）。
 4. 页面显示"暂无数据"＝该省确无命中（如"多链路聚合"在浙江 2026 年无记录），**不是技能失败**，按缺口记录后换源。
 
 ## 其它 browser 源

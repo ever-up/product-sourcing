@@ -1,7 +1,8 @@
 {
   "product": "多链路聚合设备",
   "params": [
-    {"id": "P1", "text": "IP66 防护等级"},
-    {"id": "P2", "text": "单电池续航≥6小时"}
+    {"id": "P1", "text": "IP66 防护等级", "relevance": "matched"},
+    {"id": "P2", "text": "单电池续航≥6小时", "relevance": "matched"},
+    {"id": "P3", "text": "可选支持北斗短报文", "relevance": "mismatch"}
   ]
 }

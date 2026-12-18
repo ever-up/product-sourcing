@@ -10,17 +10,18 @@
     ],
     "bid_records": [
       {
-        "title": "同江市应急管理局同江市应急指挥部提档升级建设项目中标（成交）结果公告",
-        "pub_date": "2026-07-24",
-        "purchaser": "同江市应急管理局",
-        "winner": "联通（黑龙江）产业互联网有限公司",
+        "title": "乾元通渠道商中标晋中市自然灾害应急能力提升项目",
+        "pub_date": "2024-09-30",
+        "purchaser": "晋中市应急管理局",
+        "winner": "乾元通渠道商",
         "brand": "乾元通",
         "model": "QYT-X1",
         "amount": "",
-        "unit_price": "55000元/台",
-        "url": "https://www.zhiliaobiaoxun.com/content/511287029/b2/"
+        "unit_price": "",
+        "url": "http://www.cnqyt.cn/news-24093014003681918.aspx"
       }
     ],
+    "_note": "bid_records 中的 url 必须是真实、公开、可访问的公告链接。本示例为厂商新闻稿（二级来源，公开可访问，fetch.py detail 可抽到正文），中标金额未知故 amount/unit_price 留空、绝不编造。更权威的中标证据应从政府采购平台原文获取；登录墙源（如 zhiliaobiaoxun.com）会被 report/stats 自动剔除并列入数据缺口（match 标 public=false）。",
     "params": {
       "P1": {"status": "满足", "evidence": "官网首页标明「防护等级≥IP66」", "source": "http://www.cnqyt.cn/"},
       "P2": {"status": "部分满足", "evidence": "官网标明单电池可连续工作≥4h，未达6h，需大电池配置确认", "source": "http://www.cnqyt.cn/"}

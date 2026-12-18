@@ -7,10 +7,12 @@ I1（pending 源验证路径）、I4（满足态强制证据）；补中标记�
 """
 import argparse
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import time
@@ -36,9 +38,11 @@ _last_hit = {}
 
 EXIT_OK = 0
 EXIT_NETWORK = 2
-EXIT_UNVERIFIED = 3
 EXIT_INPUT = 4
 EXIT_MISMATCH = 5
+# 注：未设「源未验证」退出码——脚本不主动请求 pending/禁用源，此类源经
+# _search_one 抛 ValueError 后被 cmd_search 归入 reason=unsupported，最终走
+# 「无结果」分支返回 5。退出码清单与 SKILL.md 保持一致：0/2/4/5 四类。
 
 # 检索相关性闸门阈值：结果标题/摘要命中查询词的比例低于此值，视为"相关性不匹配"，
 # 在 source_status 中降级为 degraded 并追加 relevance_mismatch（只影响状态标注，不动参数判断）。
@@ -108,6 +112,13 @@ class SourceCertError(ValueError):
     def __init__(self, msg, kind="cert_env"):
         super().__init__(msg)
         self.kind = kind
+
+
+class SourceContentError(RuntimeError):
+    """源返回了不符合预期的内容（非网页 Content-Type、超过大小上限等）。
+
+    属源返回异常/网络侧问题，不是「源未验证/不支持」；无需重试，分类为 network。
+    """
 
 
 def _is_cert_error(e):
@@ -214,7 +225,14 @@ def cache_store(url, text):
     _cache_path(url).write_text(text, encoding="utf-8")
 
 
+def _ip_is_unsafe(ip):
+    """判断单个 IP 地址是否命中内网/本机/回环/链路本地/保留/未指定/组播。"""
+    return (ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_reserved or ip.is_unspecified or ip.is_multicast)
+
+
 def _is_private_host(host):
+    """仅对字面 IP 做判黑；域名交由 _resolve_public_ips 做 DNS 判黑。"""
     host = (host or "").strip("[]").lower()
     if not host:
         return True
@@ -222,24 +240,210 @@ def _is_private_host(host):
         return True
     try:
         ip = ipaddress.ip_address(host)
-        return (ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_reserved or ip.is_unspecified)
     except ValueError:
         return False
+    return _ip_is_unsafe(ip)
+
+
+def _resolve_public_ips(host):
+    """解析 host 的全部 IPv4/IPv6，DNS 判黑后返回去重公网 IP 列表。
+
+    规则：
+    - host 为字面 IP → 判 _ip_is_unsafe，命中即升 ValueError。
+    - host 为域名（含 "127.0.0.1.nip.io" / "localtest.me" / "sslip.io" 等别名）
+      → socket.getaddrinfo 拿到全部地址，任一解析到内网/回环/保留/组播即
+      升 ValueError（封堵 DNS-rebinding）。
+    - DNS 解析失败（无外网/无该域名）→ 保守拒绝，升 RuntimeError（归入
+      network 类失败走降级路径），严禁解析失败就放行。
+    """
+    host = (host or "").strip("[]").lower()
+    if not host:
+        raise ValueError("拒绝访问内网/本机地址: （空地址）")
+    if host == "localhost" or host.endswith(".localhost"):
+        raise ValueError(f"拒绝访问内网/本机地址: {host}")
+    # 字面 IP 直接判黑，不进入 DNS 解析
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if _ip_is_unsafe(ip):
+            raise ValueError(f"拒绝访问内网/本机地址: {host}")
+        return [host]
+    # 域名 → 解析全部地址并逐个判黑
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, OSError) as e:
+        raise RuntimeError(f"DNS 解析失败，无法验证目标地址: {host}") from e
+    ips = []
+    seen = set()
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if _ip_is_unsafe(ip):
+            raise ValueError(
+                f"拒绝访问解析到内网/本机的地址: {host} -> {ip_str}")
+        if ip_str not in seen:
+            seen.add(ip_str)
+            ips.append(ip_str)
+    if not ips:
+        raise RuntimeError(f"DNS 解析失败，无法验证目标地址: {host}")
+    return ips
 
 
 def check_url_allowed(url):
+    """校验 scheme + hostname，并对域名/别名做 DNS 判黑（含 DNS-rebinding）。"""
     p = urllib.parse.urlparse(url)
     if p.scheme not in ALLOWED_SCHEMES:
         raise ValueError(f"仅允许 http/https 链接，已拒绝: {url[:80]}")
-    if not p.hostname or _is_private_host(p.hostname):
+    if not p.hostname:
         raise ValueError(f"拒绝访问内网/本机地址: {p.hostname}")
+    _resolve_public_ips(p.hostname)
     return p
 
 
+def _url_public_ips(url):
+    """返回 url 解析出的合法公网 IP 列表（复用 scheme/hostname/DNS 判黑）。"""
+    p = urllib.parse.urlparse(url)
+    if p.scheme not in ALLOWED_SCHEMES:
+        raise ValueError(f"仅允许 http/https 链接，已拒绝: {url[:80]}")
+    if not p.hostname:
+        raise ValueError(f"拒绝访问内网/本机地址: {p.hostname}")
+    return _resolve_public_ips(p.hostname)
+
+
+class _PinnedConnectionMixin:
+    """用已校验 IP 建连，禁止 http.client 二次解析域名（封 TOCTOU）。"""
+
+    _pinned_ips = ()
+
+    def _pinned_create_connection(self, address, timeout=None,
+                                  source_address=None):
+        del address  # 忽略默认传入的 (host, port)，改用已校验的固定 IP
+        last = None
+        for ip in self._pinned_ips:
+            try:
+                return socket.create_connection(
+                    (ip, self.port), timeout or self.timeout, source_address)
+            except OSError as e:
+                last = e
+        if last is not None:
+            raise last
+        raise OSError("连接失败：无可用的已校验地址")
+
+
+class _PinnedHTTPConnection(_PinnedConnectionMixin, http.client.HTTPConnection):
+    """TCP 直连已校验 IP，但保留原域名作为 Host 头。"""
+
+    def __init__(self, host, port=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
+                 ips=(), **kwargs):
+        super().__init__(host, port, timeout=timeout, **kwargs)
+        self._pinned_ips = tuple(ips)
+        self._create_connection = self._pinned_create_connection
+
+
+class _PinnedHTTPSConnection(_PinnedConnectionMixin,
+                             http.client.HTTPSConnection):
+    """TCP 直连已校验 IP，保留原域名作 TLS SNI 与证书校验域名。"""
+
+    def __init__(self, host, port=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
+                 ips=(), context=None, **kwargs):
+        super().__init__(host, port, timeout=timeout, context=context, **kwargs)
+        self._pinned_ips = tuple(ips)
+        self._create_connection = self._pinned_create_connection
+
+
+def _do_open_pinned(req, conn_class, **conn_kwargs):
+    """复刻 AbstractHTTPHandler.do_open，但连接类固定使用 req._pin_ips 的 IP。"""
+    host = req.host
+    if not host:
+        raise urllib.error.URLError("no host given")
+    ips = getattr(req, "_pin_ips", None)
+    if not ips:
+        raise urllib.error.URLError("no pinned address for request")
+    h = conn_class(host, timeout=req.timeout, ips=ips, **conn_kwargs)
+    headers = dict(req.unredirected_hdrs)
+    headers.update({k: v for k, v in req.headers.items() if k not in headers})
+    headers["Connection"] = "close"
+    headers = {name.title(): val for name, val in headers.items()}
+    try:
+        try:
+            h.request(req.get_method(), req.selector, req.data, headers,
+                      encode_chunked=req.has_header("Transfer-encoding"))
+        except OSError as err:
+            raise urllib.error.URLError(err)
+        r = h.getresponse()
+    except Exception:
+        h.close()
+        raise
+    if h.sock:
+        h.sock.close()
+        h.sock = None
+    r.url = req.get_full_url()
+    r.msg = r.reason
+    return r
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    """http 协议走已校验 IP 直连（复用同一批解析结果）。"""
+
+    def http_open(self, req):
+        return _do_open_pinned(req, _PinnedHTTPConnection)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    """https 协议走已校验 IP 直连，SNI/证书校验域名仍为原域名。"""
+
+    def __init__(self, context=None):
+        super().__init__(context=context)
+
+    def https_open(self, req):
+        return _do_open_pinned(
+            req, _PinnedHTTPSConnection, context=self._context)
+
+
+class _ValidatingRedirect(urllib.request.HTTPRedirectHandler):
+    """逐跳校验重定向目标，封堵 SSRF 跳转 TOCTOU（含 DNS-rebinding）。
+
+    默认 opener 会跟随重定向，内网/元数据地址的请求在校验之前就已发出。
+    本 handler 在每次跳转前解析并判黑 newurl，并把解析出的合法 IP 挂到新
+    Request 上供 _Pinned*Handler 直连，非法目标在发出请求前即被拒绝。
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            new_req._pin_ips = _url_public_ips(newurl)
+        return new_req
+
+
+def _should_use_proxy(hostname, scheme):
+    """判断该请求是否应走后置代理（而非直连）。
+
+    环境里若显式配置了 HTTP(S)_PROXY，且目标 hostname 不在 no_proxy 旁路清单，
+    则返回 True。此时底层由代理代发，我们仍已在请求前完成目标域名的 DNS 判黑，
+    不再自行 pin IP 直连（直连会绕过代理导致超时）。
+    """
+    try:
+        proxies = urllib.request.getproxies()
+    except Exception:  # noqa: BLE001
+        return False
+    proxy = proxies.get(scheme)
+    if not proxy:
+        return False
+    return not urllib.request.proxy_bypass(hostname)
+
+
 def http_get(url, timeout=20, retries=2, use_cache=True):
+    base = urllib.parse.urlparse(url)
     check_url_allowed(url)
-    domain = urllib.parse.urlparse(url).netloc
+    # DNS 判黑 + 解析合法公网 IP（主防线：封内网直连与 DNS-rebinding 别名）
+    pins = _url_public_ips(url)
+    domain = base.netloc
+    use_proxy = _should_use_proxy(base.hostname, base.scheme)
     if use_cache:
         cached = cache_load(url)
         if cached is not None:
@@ -254,18 +458,27 @@ def http_get(url, timeout=20, retries=2, use_cache=True):
                 "Accept": ("text/html,application/xhtml+xml,application/xml;"
                            "q=0.9,*/*;q=0.8"),
             })
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if use_proxy:
+                # 后置代理代发：仍逐跳校验重定向目标；不 pin IP（否则绕过代理）
+                opener = urllib.request.build_opener(_ValidatingRedirect)
+            else:
+                # 直连：pin 已校验 IP，禁止二次解析（封 TOCTOU）
+                req._pin_ips = pins
+                opener = urllib.request.build_opener(
+                    _PinnedHTTPHandler, _PinnedHTTPSHandler,
+                    _ValidatingRedirect)
+            with opener.open(req, timeout=timeout) as resp:
                 check_url_allowed(resp.geturl())
                 full_ctype = resp.headers.get("Content-Type", "")
                 ctype = full_ctype.split(";")[0].strip().lower()
                 if ctype and not any(ctype.startswith(a)
                                      for a in ALLOWED_CTYPES):
-                    raise ValueError(
+                    raise SourceContentError(
                         f"非网页内容（Content-Type: {ctype}），疑似 PDF/图片等"
                         f"附件，请用浏览器打开: {url[:80]}")
                 raw = resp.read(MAX_BYTES + 1)
                 if len(raw) > MAX_BYTES:
-                    raise ValueError(
+                    raise SourceContentError(
                         f"响应超过 {MAX_BYTES // 1000000}MB 上限，已拒绝: {url[:80]}")
                 m = re.search(r"charset=([\w-]+)", full_ctype)
                 enc = m.group(1) if m else "utf-8"
@@ -281,6 +494,9 @@ def http_get(url, timeout=20, retries=2, use_cache=True):
                 cache_store(url, text)
             return text
         except ValueError:
+            raise
+        except SourceContentError:
+            # 内容类拒绝（非网页/超限）无需重试，直接交由调用方归类为 network
             raise
         except Exception as e:  # noqa: BLE001
             if _is_cert_error(e):
@@ -639,6 +855,14 @@ def cmd_search(args):
               "note": ("so/brand/caller/winner 等 match_mode 在招标适配器"
                        "接入前按标题+摘要近似；date 从标题/摘要抽取，"
                        "缺失日期的结果不过滤")}
+    if blocked and items:
+        # 部分源被风控但有其它源命中 → degraded，有产出，退出码应为成功
+        result["warning"] = ("部分源被风控/不可达（source_status=degraded，"
+                             "reason=blocked），尚有其它源命中；如需覆盖被风控"
+                             "来源请降级到 WebSearch/浏览器（见 "
+                             "references/source-priority.md 第 L3 级）继续")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return EXIT_OK
     if blocked:
         result["warning"] = ("主源被风控/不可达（source_status=unavailable，"
                              "reason=blocked）：请降级到 WebSearch/浏览器"
@@ -673,7 +897,15 @@ def extract_detail(html, url):
 
 
 def cmd_detail(args):
-    html = http_get(args.url, use_cache=not args.no_cache)
+    try:
+        html = http_get(args.url, use_cache=not args.no_cache)
+    except SourceBlocked as e:
+        # detail 命中验证码/风控同属「验证码/不匹配」语义，退出码 5（见 SKILL.md）
+        print(json.dumps({"source_status": {"status": "unavailable",
+                          "used": [], "reason": ["detail:blocked"]},
+                          "error": str(e)}, ensure_ascii=False))
+        print(f"错误：{e}", file=sys.stderr)
+        return EXIT_MISMATCH
     out = extract_detail(html, args.url)
     out["source_status"] = {"status": "ok", "used": ["detail"],
                             "reason": []}
@@ -748,15 +980,28 @@ def _esc(s):
     return str(s).replace("|", "\\|")
 
 
+def _bid_availability(status):
+    """由四态推导「投标可用性」列（规则与 output-template.md 第 5 章一致）。"""
+    mapping = {
+        "满足": "可应答",
+        "部分满足": "需厂商书面确认",
+        "存疑": "需核验",
+        "未检索到": "",
+    }
+    return mapping.get(status, "")
+
+
 def render_matrix_md(m):
     lines = [f"### 参数匹配矩阵 — {m['product']}", ""]
     for c in m["candidates"]:
         lines.append(f"#### {c['name']}（{c['vendor']}）")
-        lines.append("| 参数 | 状态 | 证据 | 来源 |")
-        lines.append("|---|---|---|---|")
+        lines.append("| 参数 | 状态 | 投标可用性 | 证据 | 来源 |")
+        lines.append("|---|---|---|---|---|")
         for r in c["rows"]:
+            avail = _bid_availability(r["status"])
             lines.append(
-                f"| {_esc(r['pid'])} {_esc(r['text'])} | {r['status']} | "
+                f"| {_esc(r['pid'])} {_esc(r['text'])} | {r['status']} "
+                f"| {avail or '-'} | "
                 f"{_esc(r['evidence']) or '-'} | {_esc(r['source']) or '-'} |")
         lines.append("")
     return "\n".join(lines)
@@ -831,7 +1076,13 @@ def render_report(m, extra=None):
 
 
 def _load_json(path):
-    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    p = Path(path)
+    if not p.exists():
+        raise ValueError(f"输入文件不存在: {path}")
+    try:
+        return json.loads(p.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"JSON 解析失败（{path}）：{e}") from e
 
 
 def cmd_match(args):
@@ -1004,6 +1255,12 @@ _FIELD_DIRECTION = {
 # （如 “48×10GE + 6×40GE”），属不同端口组，不参与同参数取严，只用于互斥判断。
 _SCALAR_FIELDS = {"memory", "weight", "battery", "battery_mah",
                   "screen", "power"}
+# 建议优先级/取严建议里展示用的规范单位（统一大小写，避免输出 256gb 这类瑕疵）
+_FIELD_DISPLAY_UNIT = {
+    "memory": "GB", "weight": "kg", "battery": "Wh",
+    "battery_mah": "mAh", "screen": "英寸", "power": "W",
+    "throughput": "Gbps", "ports": "口", "size_u": "U",
+}
 
 _SPEC_NUM_RE = re.compile(
     r"(?P<op>≥|≤|>=|<=|>|<|=)?"
@@ -1093,15 +1350,32 @@ def _parse_constraints(text):
 
 
 def _take_strict(field, constraints):
-    """同字段重复不同值→取严。返回 (kept_value, note) 或 (None, None)。"""
+    """同字段同方向(op)重复不同值→取严；跨方向(ge+le)识别为合法区间，不取严。
+
+    返回 (kept_value, note) 表示应取严；返回 (None, None) 表示无需动作。
+    仅处理标量字段（调用方已按 _SCALAR_FIELDS 过滤）。
+
+    规则：
+    - 下界组（op=ge/gt）内出现多个不同值 → 取 max（越大越严格）。
+    - 上界组（op=le/lt）内出现多个不同值 → 取 min（越小越严格）。
+    - ge/gt 与 le/lt 混排（或单个方向只有单一值）→ 合法取值区间，不标冲突。
+    """
     if field not in _FIELD_DIRECTION:
         return None, None
-    vals = [c["value"] for c in constraints]
-    if len(set(vals)) <= 1:
-        return None, None
-    direction = _FIELD_DIRECTION[field]
-    kept = max(vals) if direction == "lower" else min(vals)
-    return kept, "已按更严值处理，请确认"
+
+    def by_op(ops):
+        return [c["value"] for c in constraints if c["op"] in ops]
+
+    lower_vals = by_op(("ge", "gt"))
+    upper_vals = by_op(("le", "lt"))
+
+    # 下界：多个不同下界 → 取最大的（更严格）
+    if len(set(lower_vals)) > 1:
+        return max(lower_vals), "已按更严值处理，请确认"
+    # 上界：多个不同上界 → 取最小的（更严格）
+    if len(set(upper_vals)) > 1:
+        return min(upper_vals), "已按更严值处理，请确认"
+    return None, None
 
 
 def detect_param_conflicts(spec, default_relevance="unverified"):
@@ -1138,14 +1412,26 @@ def detect_param_conflicts(spec, default_relevance="unverified"):
     for field, pairs in by_field.items():
         if field not in _SCALAR_FIELDS:
             continue
-        kept, note = _take_strict(field, [c for _, c in pairs])
+        cons = [c for _, c in pairs]
+        kept, note = _take_strict(field, cons)
         if kept is not None:
             raws = sorted({c["raw"] for _, c in pairs})
             conflicts.append({
                 "field": field, "kind": "duplicate_take_strict",
                 "values": raws, "action": "take_strict", "note": note})
-            unit = pairs[0][1]["unit"]
+            unit = _FIELD_DISPLAY_UNIT.get(field, pairs[0][1]["unit"])
             suggested.append(f"{field} 取更严值 {kept:g}{unit}")
+        else:
+            # ge 下界 > le 上界 → 区间交集为空，属真正的数值冲突
+            lower = [c["value"] for c in cons if c["op"] in ("ge", "gt")]
+            upper = [c["value"] for c in cons if c["op"] in ("le", "lt")]
+            if lower and upper and max(lower) > min(upper):
+                raws = sorted({c["raw"] for _, c in pairs})
+                conflicts.append({
+                    "field": field, "kind": "range_conflict",
+                    "values": raws, "action": "pause",
+                    "note": "数值范围交集为空，请确认优先级"})
+                suggested.append(f"{field} 范围冲突，请确认优先级")
 
     # 3) 预置互斥对：重量 vs 电池 vs 屏幕（不可能三角）
     w = [c for _, c in by_field.get("weight", [])]
@@ -1203,8 +1489,11 @@ def detect_param_conflicts(spec, default_relevance="unverified"):
     # 已在 _canonical 归一化时统一到相同基准，数值相同即等价，天然不冲突。
 
     pause = any(c["action"] == "pause" for c in conflicts) or \
-        any(c["kind"] == "duplicate_take_strict" for c in conflicts)
+        any(c["kind"] in ("duplicate_take_strict", "range_conflict")
+            for c in conflicts)
+    product = spec.get("product", "") if isinstance(spec, dict) else ""
     return {
+        "product": product,
         "conflicts": conflicts,
         "unverified": unverified,
         "suggested_priority": suggested,
