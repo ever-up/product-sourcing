@@ -35,6 +35,7 @@ pwd && ls SKILL.md scripts/fetch.py             # 确认进入成功再往下走
 **必须按下面的优先级链取数，每一级失败都要记录原因并降级，严禁静默返回空。** 完整规则见 `references/source-priority.md`。
 
 1. L1 主源 `so360`（脚本直连，命中 `type=bid` 优先）→ L2 脚本次源 `suning`（可 `--source so360,suning`）→ L3 降级检索（WebSearch / 浏览器，见 `references/browser-recipes.md`）→ L4 官网 `detail` 页复核。
+   > **so360 高频风控提醒（实测）**：so360 常一查即被验证码拦截（`reason=so360:blocked`、退出码 5，甚至第一轮第一条查询就触发）。**它应被当作"试探性首源"而非"必达主源"**——触发 `so360:blocked` 后不要等待冷却重试，直接按下一条的降级顺序走 `suning` → WebSearch / 浏览器，把时间花在能产出结果的降级源上。
 2. 每次取数输出必须带 `source_status` 字段，三态：`ok`（主源命中可核验）/ `degraded`（走了降级，结果可能不完整）/ `unavailable`（所有源不可达）。
 3. 失败原因统一归类写入 `reason`：`blocked`（风控/验证码）、`cert_env`（本地 CA 链缺失，环境问题）、`cert_source`（来源证书无效，可信度受损）、`network`（超时/不可达）、`unsupported`（未验证/禁用源）、`login_wall`（登录墙）。另：结果与目标产品型号/品类不符时，追加 `relevance_mismatch`（相关性不匹配）。
 
@@ -66,7 +67,7 @@ python scripts/fetch.py conflict --spec spec.json --json       # 输出冲突清
 
 要点：
 - 输出 `{"items","errors","relevance","warning"?,"source_status"}`；`items[].type=bid|web|product`（`bid`=招标/中标公告、`web`=普通网页、`product`=苏宁商品条目）、`items[].date` 为从标题/摘要抽取的公告日期（suning 商品条目无 `date` 字段）。
-- **验证码风控**：触发时 `errors[].blocked=true`、`source_status.status="unavailable"`、`reason=["so360:blocked"]`，脚本退出码 `5`。此时**必须**降级到浏览器 / WebSearch（L3），而不是就此返回空结果。
+- **验证码风控**：触发时 `errors[].blocked=true`、`source_status.status="unavailable"`、`reason=["so360:blocked"]`，脚本退出码 `5`。此时**必须**降级到浏览器 / WebSearch（L3），而不是就此返回空结果。**so360 高频风控，遇 `so360:blocked` 不要等待冷却重试，直接降级 `suning` → WebSearch / 浏览器**（同上"so360 高频风控提醒"）。
 - **SSL 证书错误**：`detail` 遇到 `CERTIFICATE_VERIFY_FAILED` 时，脚本自动二分类——`cert_env`（自本地信任库/CA 链缺失，环境问题）或 `cert_source`（来源证书自签名/过期/主机名不匹配，来源可信度受损），标记该源 `reason=detail:cert_env|cert_source`，降级到 WebSearch 公开检索**（必须执行，见上文"显式降级指令"）**。`cert_source` 在输出标注"来源可信度降低"。**严禁关闭证书校验（verify=False / --insecure）绕过**；`cert_env` 修环境（更新 certifi / 系统 CA），不改技能逻辑。
 - 退出码：`0` 成功；`2` 网络失败；`4` 输入错误/安全拦截；`5` 验证码或不匹配。
 - `--no-cache` 跳过缓存（时效性敏感时使用）；JSON 输入兼容 BOM。

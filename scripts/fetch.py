@@ -1223,11 +1223,11 @@ def cmd_cache(args):
 # 注："ge" 是千兆网口速率，不是端口数单位，故不映射；端口密度由 _PORT_DENSITY_RE
 # 专用处理，避免与内存的 "g"/"t" 单字母歧义。
 _UNIT_FIELD = {
-    # 内存
+    # 内存（只保留多字母单位；删除单字母 "g"/"t" 映射，避免
+    # 「5G/4G」网络制式、「2T2R」天线形态被误判为内存容量）
     "gb": ("memory", 1.0), "gib": ("memory", 1.0),
     "tb": ("memory", 1024.0), "tib": ("memory", 1024.0),
     "mb": ("memory", 1 / 1024), "mib": ("memory", 1 / 1024),
-    "g": ("memory", 1.0), "t": ("memory", 1024.0),
     # 重量
     "kg": ("weight", 1.0), "千克": ("weight", 1.0),
     "克": ("weight", 1 / 1000.0),
