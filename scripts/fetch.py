@@ -4,6 +4,9 @@
 v1.1.0：修复 C1（必应降级、接入 360 搜索）、C3（URL 安全护栏）、
 I1（pending 源验证路径）、I4（满足态强制证据）；补中标记录数据模型、
 旧 API 兼容过滤参数、分发文档。
+v1.3.3：偏离表新增可选的 gap「不符合点」列（6 列）；候选按「符合分」降序
+排序并输出 score/compliance_ratio；报告端按符合分占比省略偏离项过多的候选；
+报告末尾新增第 9 章「合理化寻源路径建议」（extra.sourcing_guide 可覆盖）。
 """
 import argparse
 import hashlib
@@ -22,7 +25,7 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 CACHE_DIR = Path(os.environ.get("PS_CACHE_DIR",
@@ -916,7 +919,25 @@ def cmd_detail(args):
 # ---------- 匹配与报告 ----------
 
 VALID_STATUS = ["满足", "部分满足", "存疑", "未检索到"]
+# 四态 → 符合分权重：满足=2、部分满足=1、存疑/未检索到=0（均非正向证据）。
+# 「满足」的边际优势明显（一个满足等价两个部分满足），避免多个半桶水错排到实打实满足之前。
+STATUS_SCORE = {"满足": 2, "部分满足": 1, "存疑": 0, "未检索到": 0}
+# 报告端省略阈值默认值：符合分占比低于此值时不再逐条展开偏离表（仅 report 生效）。
+DEFAULT_OMIT_RATIO = 0.35
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _score_candidate(counts):
+    """由四态计数计算符合分与符合分占比。
+
+    counts: {"满足": n, "部分满足": n, "存疑": n, "未检索到": n}。
+    符合分 = 满足×2 + 部分满足×1；占比 = 符合分 / (参数总数×2)，取值 [0,1]。
+    参数总数的求法：counts 各状态之和（每个参数恰好落入一个状态）。
+    """
+    score = sum(STATUS_SCORE.get(s, 0) * n for s, n in counts.items())
+    total = sum(counts.values())
+    ratio = round(score / (2 * total), 4) if total else 0.0
+    return score, ratio
 
 
 def match_matrix(spec, candidates):
@@ -946,7 +967,8 @@ def match_matrix(spec, candidates):
             counts[status] += 1
             rows.append({"pid": p["id"], "text": p["text"], "status": status,
                          "evidence": cell.get("evidence", ""),
-                         "source": cell.get("source", "")})
+                         "source": cell.get("source", ""),
+                         "gap": (cell.get("gap") or "").strip()})
         records = []
         for r in c.get("bid_records") or []:
             url = (r.get("url") or "").strip()
@@ -967,12 +989,22 @@ def match_matrix(spec, candidates):
                 "unit_price": r.get("unit_price", ""), "url": url,
                 "public": public,
             })
+        score, ratio = _score_candidate(counts)
         out["candidates"].append({
             "name": c.get("name", ""), "vendor": c.get("vendor", ""),
             "url": c.get("url", ""), "price": c.get("price", ""),
             "price_source": c.get("price_source", ""),
             "contacts": c.get("contacts", []), "bid_records": records,
-            "counts": counts, "rows": rows})
+            "counts": counts, "score": score, "compliance_ratio": ratio,
+            "rows": rows})
+    # 候选按符合分降序（同分再按满足数、部分满足数降序，稳定保持原相对顺序）
+    out["candidates"].sort(
+        key=lambda c: (c["score"], c["counts"]["满足"], c["counts"]["部分满足"]),
+        reverse=True)
+    # 每个候选内的参数行按状态权重降序（得分高的参数靠前，未检索到沉底，稳定）
+    for c in out["candidates"]:
+        c["rows"].sort(key=lambda r: STATUS_SCORE.get(r["status"], 0),
+                       reverse=True)
     return out
 
 
@@ -991,17 +1023,29 @@ def _bid_availability(status):
     return mapping.get(status, "")
 
 
-def render_matrix_md(m):
+def render_matrix_md(m, omit_ratio=None):
     lines = [f"### 参数匹配矩阵 — {m['product']}", ""]
     for c in m["candidates"]:
+        ratio = c.get("compliance_ratio")
+        if ratio is None:
+            # 手写 matrix.json 无 score/compliance_ratio 的防御分支：按 counts 重算
+            _, ratio = _score_candidate(c.get("counts", {}))
+        if omit_ratio is not None and ratio < omit_ratio:
+            lines.append(f"#### {c['name']}（{c['vendor']}）")
+            lines.append(f"> 该候选偏离项过多（符合分占比 "
+                         f"{round(ratio * 100, 1)}%，低于阈值 "
+                         f"{round(omit_ratio * 100, 1)}%），"
+                         f"不再逐条展开偏离表。")
+            lines.append("")
+            continue
         lines.append(f"#### {c['name']}（{c['vendor']}）")
-        lines.append("| 参数 | 状态 | 投标可用性 | 证据 | 来源 |")
-        lines.append("|---|---|---|---|---|")
+        lines.append("| 参数 | 状态 | 不符合点 | 投标可用性 | 证据 | 来源 |")
+        lines.append("|---|---|---|---|---|---|")
         for r in c["rows"]:
             avail = _bid_availability(r["status"])
             lines.append(
                 f"| {_esc(r['pid'])} {_esc(r['text'])} | {r['status']} "
-                f"| {avail or '-'} | "
+                f"| {_esc(r.get('gap')) or '-'} | {avail or '-'} | "
                 f"{_esc(r['evidence']) or '-'} | {_esc(r['source']) or '-'} |")
         lines.append("")
     return "\n".join(lines)
@@ -1029,23 +1073,100 @@ def _render_bid_table(candidates):
     return L
 
 
-def render_report(m, extra=None):
+def _top_brand(candidates):
+    """统计公开中标记录里出现频次最高的品牌（只计 public=True）。
+
+    返回频次最高的品牌名；无公开中标记录或无品牌时返回 None。
+    """
+    counts = {}
+    for c in candidates:
+        for r in c.get("bid_records") or []:
+            if not r.get("public", True):
+                continue
+            brand = (r.get("brand") or "").strip()
+            if brand:
+                counts[brand] = counts.get(brand, 0) + 1
+    if not counts:
+        return None
+    return max(counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
+
+
+def _render_sourcing_guide(m, extra):
+    """第 9 章「合理化寻源路径建议」。
+
+    extra["sourcing_guide"] 存在（string 或 string[]）时直接覆盖输出；
+    否则按矩阵状态（最优候选、中标品牌、缺口参数）套固定模板自动生成。
+    """
+    if extra.get("sourcing_guide"):
+        guide = extra["sourcing_guide"]
+        items = guide if isinstance(guide, list) else [guide]
+        return ["## 9. 合理化寻源路径建议", ""] + [str(g) for g in items] + [""]
+    cands = m["candidates"]
+    if not cands:
+        return ["## 9. 合理化寻源路径建议", "",
+                "（无候选，无法生成寻源建议）", ""]
+    best = cands[0]
+    product = m.get("product", "")
+    best_name = best.get("name", "") or "未检索到"
+    best_vendor = best.get("vendor", "") or "未检索到"
+    top_brand = _top_brand(cands)
+    brand_text = top_brand if top_brand else "（暂无公开中标品牌）"
+    # 最优候选的 gap 参数：部分满足/存疑/未检索到 的前 3 条 text
+    gap_params = []
+    for r in best.get("rows", []):
+        if r.get("status") in ("部分满足", "存疑", "未检索到"):
+            gap_params.append(r.get("text", "").strip())
+    gap_params = [t for t in gap_params if t]
+    if gap_params:
+        gap_text = "；".join(gap_params[:3])
+        if len(gap_params) > 3:
+            gap_text += " 等"
+    else:
+        gap_text = "无待核验参数"
+    return ["## 9. 合理化寻源路径建议", "",
+            f"- 更换关键词复核：围绕「{product}」及其别名/同类词重新检索，"
+            f"补全未命中参数。",
+            f"- 沿中标品牌反查：若存在公开中标记录，优先核验中标品牌"
+            f"「{brand_text}」及其同系列型号。",
+            f"- 卡点参数向厂商索证：向最优候选「{best_name}（{best_vendor}）」"
+            f"索取第三方检测报告、逐条应答偏离表与授权书，重点覆盖："
+            f"{gap_text}。",
+            f"- 锁定授权代理：确认「{best_vendor}」的官方/授权代理渠道与供货资质"
+            f"（参加政府采购需原厂授权）。",
+            "- 数据缺口定向核验：对「未检索到」项单独定向检索或咨询厂商，"
+            "不臆断、不编造。",
+            ""]
+
+
+def render_report(m, extra=None, omit_ratio=None):
     extra = extra or {}
+    # omit_ratio 取值优先级：调用方传入 > extra["matrix"]["omit_ratio"] > 内置默认
+    if omit_ratio is None:
+        omit_ratio = (extra.get("matrix") or {}).get("omit_ratio")
+    if omit_ratio is None:
+        omit_ratio = DEFAULT_OMIT_RATIO
     L = [f"# {m['product']} — 产品寻源报告", "",
          "> 本报告仅汇总公开可检索信息；「未检索到」表示无公开证据，需人工向厂商确认。",
          ""]
     L += ["## 1. 检索摘要", "", extra.get("summary", "（未填写）"), ""]
     L += ["## 2. 中标记录证据", ""] + _render_bid_table(m["candidates"]) + [""]
     L += ["## 3. 候选产品对比", "",
-          "| 候选 | 厂家 | 链接 | 满足 | 部分 | 存疑 | 未检索到 |",
-          "|---|---|---|---|---|---|---|"]
+          "| 候选 | 厂家 | 链接 | 符合分 | 满足 | 部分 | 存疑 | 未检索到 |",
+          "|---|---|---|---|---|---|---|---|"]
     for c in m["candidates"]:
+        # 满分 = 参数总数 × 2；纯增量字段手写 matrix 缺失时按 counts 防御性重算
+        score = c.get("score")
+        ratio = c.get("compliance_ratio")
+        if score is None or ratio is None:
+            score, ratio = _score_candidate(c.get("counts", {}))
+        full = len(m.get("params", [])) * 2
         L.append(f"| {_esc(c['name'])} | {_esc(c['vendor'])} | {c['url']} "
-                 f"| {c['counts']['满足']} | {c['counts']['部分满足']} "
-                 f"| {c['counts']['存疑']} | {c['counts']['未检索到']} |")
+                 f"| {score}/{full} | {c['counts']['满足']} "
+                 f"| {c['counts']['部分满足']} | {c['counts']['存疑']} "
+                 f"| {c['counts']['未检索到']} |")
     L += ["", "## 4. 首选/备选建议", "",
           extra.get("recommendation", "（由 agent 依据矩阵填写）"), ""]
-    L += ["## 5. 参数逐条偏离表", "", render_matrix_md(m), ""]
+    L += ["## 5. 参数逐条偏离表", "", render_matrix_md(m, omit_ratio), ""]
     L += ["## 6. 价格与预算建议", ""]
     prices = [f"- {c['name']}：{c['price']}"
               f"（{c.get('price_source') or '未标注'}）"
@@ -1072,6 +1193,8 @@ def render_report(m, extra=None):
         for r in hidden:
             L.append(f"  - {r.get('title') or '（无标题）'}：{r.get('url')}")
     L.append("")
+    # 第 9 章：合理化寻源路径建议（报告末尾固定章节）
+    L += _render_sourcing_guide(m, extra)
     return "\n".join(L)
 
 
@@ -1095,7 +1218,7 @@ def cmd_match(args):
 def cmd_report(args):
     m = _load_json(args.input)
     extra = _load_json(args.extra) if args.extra else {}
-    print(render_report(m, extra))
+    print(render_report(m, extra, omit_ratio=args.omit_ratio))
     return EXIT_OK
 
 
@@ -1600,6 +1723,9 @@ def main(argv=None):
     pr = sub.add_parser("report", help="渲染报告")
     pr.add_argument("--input", required=True)
     pr.add_argument("--extra")
+    pr.add_argument("--omit-ratio", type=float, default=None,
+                    help="省略阈值：符合分占比低于该值时不再逐条展开偏离表"
+                         "（缺省取 extra.matrix.omit_ratio，再缺省 0.35）")
     pr.set_defaults(func=cmd_report)
 
     pst = sub.add_parser("stats", help="中标统计（品牌/采购单位/中标单位/单价区间）")

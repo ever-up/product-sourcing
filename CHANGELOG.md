@@ -1,5 +1,32 @@
 # CHANGELOG
 
+## 1.3.3 (2026-12-17) — 偏离表增强：不符合点 + 符合分排序 + 省略阈值 + 寻源建议
+
+用户可见功能（4 点）：不满足参数也进表并说明「差在哪」；候选按符合点降序、
+不因个别不符打死；偏离过多超阈值不再逐条总结；报告末尾给「怎么找这个产品」建议。
+
+### Added
+- **`gap` 字段（可选）**：`params[].gap` 记录「不符合点」（自由文本、不参与校验与计算），
+  偏离表新增第 3 列「不符合点」（5 列 → 6 列）。旧 JSON 无此字段不报错、渲染 `-`。
+- **符合分排序**：`STATUS_SCORE`（满足=2/部分满足=1/存疑=未检索到=0）+ `_score_candidate`；
+  `match` 输出 `candidates[].score` 与 `compliance_ratio`，候选按
+  `(score, 满足数, 部分满足数)` 降序稳定排序，参数行按状态权重降序（未检索到沉底）。
+- **省略阈值**：报告第 5 章对 `compliance_ratio < omit_ratio` 的候选只输出一行占位，
+  不再逐条展开偏离表（第 3 章对比行仍保留）。阈值优先级：`--omit-ratio` >
+  `extra.matrix.omit_ratio` > `DEFAULT_OMIT_RATIO=0.35`；`match --json` 仍输出完整矩阵。
+- **第 9 章「合理化寻源路径建议」**：报告末尾固定章节，`extra.sourcing_guide`
+  （string/string[]）可覆盖；否则按最优候选、高频中标品牌、待核验参数自动生成。
+
+### Changed
+- `render_report` 签名新增 `omit_ratio=None`；第 3 章对比表新增「符合分」列（`得分/满分`）。
+- SKILL.md / output-template.md 同步 8 章 → 9 章、6 列偏离表、gap/符合分/省略阈值说明。
+- `examples/candidates-example.json` 为「部分满足」参数补 `gap` 示例。
+- 版本升 1.3.3，`fetch.VERSION` / `SKILL.md metadata.version` / zip 名三处一致。
+
+### 回归
+- 旧 candidates.json（无 gap）→ match/report 均不报错；满足/部分满足证据+source 强校验
+  与 login-wall public=false 等既有语义保持不变。
+
 ## 1.3.2 (2026-12-17) — 阶段 B：参数矛盾/冲突/取严检测（P1）+ `--source all` 语义修复（P0）+ 精简分发
 
 阶段 A 补丁验收后的 P1 修复，不动取数链、不动触发词。

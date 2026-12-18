@@ -24,7 +24,7 @@
     "_note": "bid_records 中的 url 必须是真实、公开、可访问的公告链接。本示例为厂商新闻稿（二级来源，公开可访问，fetch.py detail 可抽到正文），中标金额未知故 amount/unit_price 留空、绝不编造。更权威的中标证据应从政府采购平台原文获取；登录墙源（如 zhiliaobiaoxun.com）会被 report/stats 自动剔除并列入数据缺口（match 标 public=false）。",
     "params": {
       "P1": {"status": "满足", "evidence": "官网首页标明「防护等级≥IP66」", "source": "http://www.cnqyt.cn/"},
-      "P2": {"status": "部分满足", "evidence": "官网标明单电池可连续工作≥4h，未达6h，需大电池配置确认", "source": "http://www.cnqyt.cn/"}
+      "P2": {"status": "部分满足", "evidence": "官网标明单电池可连续工作≥4h，未达6h，需大电池配置确认", "source": "http://www.cnqyt.cn/", "gap": "续航差 2h（要求≥6h，实测≥4h），不达标"}
     }
   }
 ]

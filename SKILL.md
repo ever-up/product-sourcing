@@ -4,7 +4,7 @@ description: 给定产品名称与参数要求，检索公开信息、比对参�
 license: proprietary
 allowed-tools: Bash, Read, Write, WebFetch, WebSearch
 metadata:
-  version: 1.3.2
+  version: 1.3.3
   author: huistone
   homepage: https://gitee.com/huistone/skill-warehouse
 ---
@@ -96,20 +96,20 @@ python scripts/fetch.py conflict --spec spec.json --json       # 输出冲突清
 3. 联系方式：官网"联系我们"优先；黄页来源标注"需核实"。
 
 ### 第 4 步：参数匹配
-四态：满足/部分满足（**必须附证据文本 + http(s) 公开链接，否则 match 直接报错**）/存疑/未检索到。偏离表列含「投标可用性」，由四态推导（见 `references/output-template.md` 第 5 章）：满足→可应答、部分满足→需厂商书面确认、存疑→需核验、未检索到→留空（不得当作不符）。
+四态：满足/部分满足（**必须附证据文本 + http(s) 公开链接，否则 match 直接报错**）/存疑/未检索到。**「部分满足/存疑」须在 `gap` 字段写明不符合点在哪**（如要求≥1800N 实测 1257N → `gap:"差 543N，不达标"`），四态中「满足/未检索到」可不填 gap（渲染为 `-`）。偏离表列含「投标可用性」，由四态推导（见 `references/output-template.md` 第 5 章）：满足→可应答、部分满足→需厂商书面确认、存疑→需核验、未检索到→留空（不得当作不符）。
 
 **参数矛盾/冲突/取严检测（硬约束，见 `references/param-conflict-rules.md`）**：结构化参数后、生成偏离表前，必须先跑 `conflict --spec spec.json`（参数需带 `relevance` 标注）。**检测到矛盾/冲突时，必须输出「冲突清单 + 建议优先级 + 暂停确认」，并停下来请求用户确认，不得自行选定一个值继续生成偏离表。** 只对 `relevance=matched` 的参数做矛盾/取严判断；`relevance=mismatch` 的参数先走「未核验」分支，不参与取严、不参与互斥。
 
 ### 第 5 步：统计与报告
 `stats --input candidates.json`（Top 品牌/采购单位/中标单位、单价区间，只统计可公开复现记录）→ `match` → `report`。
 
-**报告结构以 `references/output-template.md` 为准（8 章：检索摘要 / 中标记录证据 / 候选产品对比 / 首选备选建议 / 参数逐条偏离表 / 价格与预算建议 / 厂家联系方式 / 数据缺口）**。用 `report` 命令渲染时模板自动套用；若手工撰写，必须先读该模板再写，不得自行组织结构。输入 JSON 的字段定义（`spec.json` / `candidates.json` / `extra.json`）也在该文件末尾。
+**报告结构以 `references/output-template.md` 为准（9 章：检索摘要 / 中标记录证据 / 候选产品对比 / 首选备选建议 / 参数逐条偏离表 / 价格与预算建议 / 厂家联系方式 / 数据缺口 / 合理化寻源路径建议）**。候选按「符合分」降序排列，偏离项过多（符合分占比低于阈值，默认 0.35，可 `--omit-ratio` 或 `extra.matrix.omit_ratio` 覆盖）的候选不再逐条展开偏离表，只保留对比行。用 `report` 命令渲染时模板自动套用；若手工撰写，必须先读该模板再写，不得自行组织结构。输入 JSON 的字段定义（`spec.json` / `candidates.json` / `extra.json`）也在该文件末尾。
 
 ### 第 6 步：缺口清单
 无公开证据的参数、需厂商书面确认事项、不可用源（含验证码风控的源）。建议下一步。
 
 ## 无 Python 环境的降级
-按 `references/source-priority.md` 的优先级链，用 WebFetch/WebSearch 执行 L3 降级检索（配方与 URL 模板见 `references/browser-recipes.md`、`references/sources.md`）；功能不删减，报告仍按 `references/output-template.md` 的 8 章结构输出。降级路径同样要在 `source_status` 里记录 `used` 与 `reason`，最终值重算为 `degraded`。
+按 `references/source-priority.md` 的优先级链，用 WebFetch/WebSearch 执行 L3 降级检索（配方与 URL 模板见 `references/browser-recipes.md`、`references/sources.md`）；功能不删减，报告仍按 `references/output-template.md` 的 9 章结构输出。降级路径同样要在 `source_status` 里记录 `used` 与 `reason`，最终值重算为 `degraded`。
 
 ## 合规红线
 - 不绕过登录、验证码、付费墙；同域 ≥1 次/秒；触发风控即停，转下一级源或稍后重试。
