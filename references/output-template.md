@@ -1,6 +1,8 @@
 # 产品寻源报告模板（9 章节）
 
 > 由 `python scripts/fetch.py report --input <matrix.json> --extra <extra.json>` 渲染；agent 直接撰写时遵循同样结构。强制规则：证据与推断分离；价格/联系方式/参数证据必须带来源 URL 与日期；查不到写"未检索到"。
+>
+> **`report` 的 `--input` 须为 `match` 命令的输出（或结构完整的 matrix.json，需含 `candidates[].name/vendor/url/price/contacts/bid_records` 等字段）**。手写 matrix 缺失必需字段（如 `contacts`）会报 KeyError，请勿直接喂不完整数据。
 
 ## 1. 检索摘要
 用了哪些源与关键词、命中公告数、时间范围、候选概况。
