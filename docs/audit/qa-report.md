@@ -259,3 +259,121 @@ python scripts/fetch.py match --spec examples/spec-example.json --candidates exa
 # P2 单位
 python scripts/fetch.py conflict --spec spec_dup.json --json  # -> "memory 取更严值 256GB"
 ```
+
+---
+
+# 增量功能 v1.3.3 回归（第三轮 · 2026-12-18）
+
+- 角色：QA Engineer（严过关 / Yan）
+- 范围：v1.3.3 四项增量（gap 字段 / 符合分排序 / 省略阈值 / 第 9 章寻源建议）+ 全量回归 + 版本/打包一致性
+- 方法：fresh-eyes 独立构造用例，未照搬工程师自验 happy path；临时夹具全部置于 `qa-tmp/`（已清理）
+
+## 结论先行
+
+**最终判定：PASS**（可上线分发）。四项增量语义正确、向后兼容，全量回归（exit 4 证据校验、login-wall、conflict、stats、版本三处一致、打包结构）全部通过，未发现源码缺陷。唯发现 1 处**文档/契约边缘**（P2，不返工代码，建议后续在文档中显式声明），不影响本版本上线判定。
+
+---
+
+## A. gap「不符合点」字段
+
+| # | 用例 | 结果 |
+|---|---|---|
+| A1 | 五类状态入表（满足无gap / 部分满足有gap / 部分满足无gap / 存疑有gap / 未检索到）→ `match --json` | ✅ gap 原样保留；无 gap 渲染 `""` |
+| A2 | `report` 偏离表 6 列渲染，gap 有值显示、无值渲染 `-` | ✅ 列头 `参数|状态|不符合点|投标可用性|证据|来源`；P2 显示「续航差2h，不达标」、满足/未检索到显示 `-` |
+| A3 | 旧 JSON 完全无 gap 字段 → `match`/`report` | ✅ 均不报错（exit 0），「不符合点」列显示 `-`，不回退成 evidence 全文 |
+
+## B. 排序正确性
+
+| # | 用例 | 结果 |
+|---|---|---|
+| B1 | 3 候选乱序（C 满足最多放末、A 最少放首）→ `match --json` | ✅ 排序为 `[C(7,3,1), B(3,1,1), A(0,0,0)]`，按 score 降序 |
+| B2 | 同分 tie-break（两候选 score 相同，满足数不同） | ✅ score=4 时满足数多的 TIE-满足多(2,0) 排在 TIE-满足少(1,2) 前 |
+| B3 | `report` 第 3 章顺序跟随 | ✅ 第 3 章对比表顺序与 matrix 一致，符合分列显示 `得分/满分` |
+
+## C. 省略阈值
+
+| # | 用例 | 结果 |
+|---|---|---|
+| C1 | HIGH(ratio=0.9) + LOW(ratio=0.1)，无第六参数默认 0.35 | ✅ HIGH 展开、LOW 第 5 章占位「偏离项过多…10.0%…35.0%」，第 3 章 HIGH/LOW 两行均在 |
+| C2 | CLI `--omit-ratio 0.9` 抬高 | ✅ HIGH(80%) 也被省略（占位行），证明阈值抬高生效 |
+| C3 | `extra.matrix.omit_ratio=0.9` | ✅ 与 CLI 浮高效果一致 |
+| C4 | `extra.matrix.omit_ratio=0` | ✅ 永不省略，两候选均逐条展开 |
+| C5 | 优先级：CLI 0 覆盖 extra 0.9 | ✅ CLI 覆盖生效（全部展开），确认 `CLI > extra > 默认` 链 |
+
+## D. 第 9 章「合理化寻源路径建议」
+
+| # | 用例 | 结果 |
+|---|---|---|
+| D1 | 自动生成：top_brand 正确、best 正确、gap_params 前 3 条 | ✅ top_brand=华为（3 条公开记录中 2 华为 1 中兴）；best=BEST-1（甲厂家）；gap_params=「单电池续航≥6小时；支持5G双卡聚合；重量≤2kg 等」（部分满足/存疑/未检索到 前 3 条） |
+| D1b | top_brand 只统计 public=true | ✅ 登录墙(假品牌×3)不干扰，结果=「真品牌」 |
+| D2 | `extra.sourcing_guide`=list 覆盖 | ✅ 两条人工建议原样输出，不重复编号 |
+| D3 | `extra.sourcing_guide`=string 覆盖 | ✅ 单条原样输出 |
+| D4 | candidates 为空兜底 | ✅ 输出「（无候选，无法生成寻源建议）」 |
+
+## E. 回归（旧语义不破坏）
+
+| # | 用例 | 结果 |
+|---|---|---|
+| E1 | `--version` | ✅ 1.3.3，exit 0 |
+| E2 | match 证据强制校验：满足缺 evidence | ✅ exit 4，报错「状态「满足」必须附证据」 |
+| E3 | match 证据强制校验：非 http source（ftp://） | ✅ exit 4，报错「证据来源必须是 http(s) 链接」 |
+| E4 | login-wall：zhiliaobiaoxun.com 标 public=false | ✅ matrix 中该记录 public=false，公开记录 public=true；报告第 2 章仅保留公开记录，第 8 章列出登录墙缺口 |
+| E5 | stats 只统计 public=true | ✅ `bid_records=1`，仅华为公开记录入统计 |
+| E6 | conflict：128GB+256GB 取严 | ✅ `duplicate_take_strict`，`memory 取更严值 256GB`，大写 GB |
+| E7 | conflict：≥128GB + ≤256GB 区间 | ✅ 无冲突（不误判） |
+| E8 | conflict：5G/4G/3G + 2T2R | ✅ 无 memory 误报（单字母 g/t 不映射内存） |
+| E9 | conflict：重量≤1.5 + 电池≥100Wh + 屏幕≥17 英寸 | ✅ `mutual_exclusion` + pause |
+| E10 | conflict：48×10GE + 150W power | ✅ `power/performance` 互斥（吞吐峰值约480Gbps/端口峰值48口），端口组向量不误取严 |
+| E11 | conflict：mismatch 参数排除 | ✅ 进入 unverified 单列，不进 conflicts |
+| E12 | 详细非法 scheme（file://）、未知源（search --source bad）、cache | ✅ exit 4 / exit 5 / exit 0，语义正确 |
+| E13 | 版本三处一致 | ✅ fetch.py `VERSION`=1.3.3、SKILL.md `metadata.version`=1.3.3、zip 名 `product-sourcing-1.3.3.zip` |
+| E14 | 打包结构 | ✅ 15 entries，全 `product-sourcing/` 前缀，无 `__pycache__`/`.git`/`dist` 混入 |
+
+## F. 边界用例（增量设计 §6.3 明确要求）
+
+| # | 用例 | 结果 |
+|---|---|---|
+| F1 | 空 params + 空 candidates | ✅ 不除零，exit 0 |
+| F2 | 候选存在但 params 为空 | ✅ `score=0`、`compliance_ratio=0.0`，不除零 |
+| F3 | 手写 matrix.json（无 score/compliance_ratio）防御性重算 | ✅ 不崩、第 3 章正确显示 `3/4` |
+
+---
+
+## 遗留问题清单（非阻塞）
+
+| Severity | 复盘点 | 责任方 | 一句话定位 | 是否需返工 |
+|---|---|---|---|---|
+| **P2** | 手写 matrix.json 缺 `contacts` 字段时 `render_report` 崩溃 | 需在文档侧明确 contract | `scripts/fetch.py:1179` `if c["contacts"]:` 直接下标访问，手写 matrix 缺该字段抛 `KeyError: 'contacts'`。设计 §6.3-5 只承诺「无 score/compliance_ratio 时防御性重算」，未承诺补齐 contacts/price 等非增量字段；真实 `report` 输入是 `match` 输出（必含 contacts），故非功能性缺陷 | ❌ 代码不返工，建议 output-template.md/SKILL.md 明确「report 输入须为 match 输出或含 contacts 字段的完整 matrix」 |
+
+> 说明：本项不判为源码 bug 的依据——`report` 的契约输入是 `match`（或等价的完整 matrix），设计师明确「手写 matrix」防御范围仅限新增的 score/compliance_ratio 两个字段（见 incremental-design.md §6.2 与 §6.3-5）。contacts/price 属旧版本既有的必需字段，本版本未触碰。归入文档契约明确性建议，P2。
+
+---
+
+## 附：本轮验证命令留痕（关键）
+
+```
+# A. gap
+python scripts/fetch.py match --spec qa-tmp/spec.json --candidates qa-tmp/candidates_gap.json --json   # gap 保留、无 gap 渲染 ""
+python scripts/fetch.py report --input qa-tmp/matrix_old.json --omit-ratio 0                            # 旧数据 6 列 "不符合点" 显示 "-"
+
+# B. 排序
+python scripts/fetch.py match --spec qa-tmp/spec.json --candidates qa-tmp/candidates_sort.json --json  # -> [C(7),B(3),A(0)]
+python scripts/fetch.py match --spec qa-tmp/spec.json --candidates qa-tmp/candidates_tie.json --json   # -> 满足多者在前
+
+# C. 省略阈值
+python scripts/fetch.py report --input qa-tmp/matrix_omit.json                                          # 默认 0.35
+python scripts/fetch.py report --input qa-tmp/matrix_omit.json --omit-ratio 0.9                         # HIGH 也被省略
+python scripts/fetch.py report --input qa-tmp/matrix_omit.json --extra qa-tmp/extra_omit_zero.json      # omit_ratio=0 永不省略
+python scripts/fetch.py report --input qa-tmp/matrix_omit.json --extra qa-tmp/extra_omit.json --omit-ratio 0  # CLI > extra
+
+# D. 第 9 章
+python scripts/fetch.py report --input qa-tmp/matrix_guide.json                                         # 自动生成 top_brand=华为
+python scripts/fetch.py report --input qa-tmp/matrix_guide.json --extra qa-tmp/extra_guide_list.json    # list 覆盖
+
+# E. 回归
+python scripts/fetch.py conflict --spec qa-tmp/spec_conflict_*.json --json                              # 五种冲突场景
+python scripts/fetch.py stats --input qa-tmp/candidates_loginwall.json --json                           # bid_records=1
+grep -m1 '^VERSION' scripts/fetch.py && grep -n 'version:' SKILL.md && ls dist/ | grep 1.3.3            # 三处一致
+```
+
+> 本报告全部结论基于本机 fresh-eyes 独立复测；临时夹具已清理（`qa-tmp/`）。
